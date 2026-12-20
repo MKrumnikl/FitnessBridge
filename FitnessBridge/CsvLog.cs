@@ -1,14 +1,13 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
 namespace FitnessBridge;
 
 public record VrMessage(string Sender, string Raw, bool Valid, double? Angle = null,
-    string? Timestamp = null, string? Sensor = null, string? Rate = null, string? Pulses = null)
+    string? Timestamp = null, string? Sensor = null, string? Rate = null, string? Pulses = null,
+    string? Signal = null, string? Strength = null)
 {
     public static VrMessage Parse(string sender, string raw)
     {
@@ -22,7 +21,7 @@ public record VrMessage(string Sender, string Raw, bool Valid, double? Angle = n
             double? angle = double.TryParse(Field("setAngle"), NumberStyles.Float, CultureInfo.InvariantCulture,
                 out var number) && double.IsFinite(number) ? number : null;
             return new(sender, raw, true, angle, Field("timestamp"), Field("sensor_id"),
-                Field("pulse_rate"), Field("total_pulses"));
+                Field("pulse_rate"), Field("total_pulses"),Field("has_signal"),Field("signal_strength"));
         }
         catch (JsonException) { return new(sender, raw, false); }
     }
@@ -59,10 +58,9 @@ public sealed class VrWindow
 
 public sealed class CsvLog : IDisposable
 {
-    const string Header = "time_utc,source,device,vr_sender,setAngle,timestamp,sensor_id,pulse_rate,total_pulses,vrSpeed,speed_kmh,cadence_rpm,distance_m,power_w,incline_pct,heart_bpm,spo2_pct,pleth,avg_speed_kmh,avg_cadence_rpm,avg_power_w,energy_kcal,kcal_per_hour,kcal_per_min,elapsed_s,remaining_s,met,elevation_gain_m,elevation_loss_m,force_n,vr_raw,vr_packets,vr_invalid,angle_samples,setAngle_mean,setAngle_min,setAngle_max";
+    const string Header = "time_utc,source,device,vr_sender,setAngle,timestamp,sensor_id,pulse_rate,total_pulses,vrSpeed,speed_kmh,cadence_rpm,distance_m,power_w,incline_pct,heart_bpm,spo2_pct,pleth,avg_speed_kmh,avg_cadence_rpm,avg_power_w,energy_kcal,kcal_per_hour,kcal_per_min,elapsed_s,remaining_s,met,elevation_gain_m,elevation_loss_m,force_n,has_signal,signal_strength,vr_raw,vr_packets,vr_invalid,angle_samples,setAngle_mean,setAngle_min,setAngle_max";
     readonly BlockingCollection<string> rows = new(4096);
-    readonly UdpClient? receiver;
-    readonly Task receiving, writing;
+    readonly Task writing;
     long written, packets, invalid;
     string? error;
     int stopped;
@@ -70,24 +68,13 @@ public sealed class CsvLog : IDisposable
     public long Written => Interlocked.Read(ref written);
     public long Packets => Interlocked.Read(ref packets);
     public long Invalid => Interlocked.Read(ref invalid);
-    public int Port => (receiver?.Client.LocalEndPoint as IPEndPoint)?.Port ?? 0;
     public string? LastAngle => Volatile.Read(ref angle);
     string? angle;
 
-    public CsvLog(string path, int? port)
+    public CsvLog(string path)
     {
-        try
-        {
-            if (port.HasValue)
-            {
-                receiver = new UdpClient(AddressFamily.InterNetwork) { ExclusiveAddressUse = true };
-                receiver.Client.Bind(new IPEndPoint(IPAddress.Any,port.Value));
-            }
-            var output = new StreamWriter(path, false, new UTF8Encoding(true));
-            writing = Task.Run(() => WriteRows(output));
-            receiving = receiver == null ? Task.CompletedTask : Task.Run(() => Receive(receiver));
-        }
-        catch { receiver?.Dispose(); throw; }
+        var output = new StreamWriter(path, false, new UTF8Encoding(true));
+        writing = Task.Run(() => WriteRows(output));
     }
 
     void Fail(string message) => Interlocked.CompareExchange(ref error,message,null);
@@ -119,46 +106,11 @@ public sealed class CsvLog : IDisposable
         catch (Exception ex) { Fail(ex.Message); }
     }
 
-    async Task Receive(UdpClient socket)
+    internal void CountFeedback(VrMessage vr)
     {
-        // Group by IP and sensor, since senders may open a new socket for every frame.
-        var windows = new Dictionary<(IPAddress, string?), VrWindow>();
-        void Flush()
-        {
-            foreach (var window in windows.Values)
-                Record(window.Time, window.Last!.Valid ? "VR" : "VR_INVALID", window:window);
-            windows.Clear();
-        }
-
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
-        try
-        {
-            var tick = timer.WaitForNextTickAsync().AsTask();
-            var pending = socket.ReceiveAsync();
-            while (true)
-            {
-                await Task.WhenAny(tick,pending).ConfigureAwait(false);
-                if (tick.IsCompleted)
-                {
-                    Flush();
-                    tick = timer.WaitForNextTickAsync().AsTask();
-                }
-                if (!pending.IsCompleted) continue;
-                var packet = await pending.ConfigureAwait(false);
-                var time = DateTimeOffset.UtcNow;
-                var vr = VrMessage.Parse(packet.RemoteEndPoint.ToString(), Encoding.UTF8.GetString(packet.Buffer));
-                if (!vr.Valid) Interlocked.Increment(ref invalid);
-                if (vr.Angle.HasValue) Volatile.Write(ref angle,vr.Angle.Value.ToString(CultureInfo.InvariantCulture));
-                var key = (packet.RemoteEndPoint.Address,vr.Sensor);
-                if (!windows.TryGetValue(key,out var window)) windows[key] = window = new();
-                window.Add(time,vr);
-                Interlocked.Increment(ref packets);
-                if (Volatile.Read(ref stopped)!=0) break;
-                pending = socket.ReceiveAsync();
-            }
-        }
-        catch (Exception ex) { if (Volatile.Read(ref stopped)==0) Fail(ex.Message); }
-        finally { Flush(); }
+        if (!vr.Valid) Interlocked.Increment(ref invalid);
+        if (vr.Angle.HasValue) Volatile.Write(ref angle,vr.Angle.Value.ToString(CultureInfo.InvariantCulture));
+        Interlocked.Increment(ref packets);
     }
 
     static string Cell(object? value)
@@ -171,17 +123,17 @@ public sealed class CsvLog : IDisposable
     }
 
     public void Record(DateTimeOffset time, string source, string? device = null, Telemetry? data = null,
-        Pulse? pulse = null, int? speed = null, VrWindow? window = null)
+        Pulse? pulse = null, int? speed = null, VrWindow? window = null, VrMessage? hall = null)
     {
         if (Error != null) return;
-        var vr = window?.Last;
+        var vr = hall ?? window?.Last;
         object?[] fields = [
             time.UtcDateTime.ToString("O",CultureInfo.InvariantCulture), source, device, vr?.Sender,
             vr?.Angle, vr?.Timestamp, vr?.Sensor, vr?.Rate, vr?.Pulses, speed,
             data?.Speed, data?.Rpm, data?.Meters, data?.Watts, data?.Grade, pulse?.Bpm ?? data?.Heart,
             pulse?.Spo2, pulse?.Pleth, data?.AverageSpeed, data?.AverageRpm, data?.AveragePower,
             data?.Energy, data?.EnergyHour, data?.EnergyMinute, data?.Elapsed, data?.Remaining,
-            data?.Met, data?.Ascent, data?.Descent, data?.Force, vr?.Raw,
+            data?.Met, data?.Ascent, data?.Descent, data?.Force, vr?.Signal, int.TryParse(vr?.Strength,NumberStyles.Integer,CultureInfo.InvariantCulture,out int strength) ? strength : vr?.Strength, vr?.Raw,
             window?.Count, window?.Invalid, window?.Samples, window?.Mean, window?.Min, window?.Max
         ];
         if (!rows.TryAdd(string.Join(",",fields.Select(Cell)))) Fail("CSV queue full. Recording interrupted.");
@@ -190,8 +142,6 @@ public sealed class CsvLog : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref stopped,1)!=0) return;
-        receiver?.Dispose();
-        receiving.GetAwaiter().GetResult();
         rows.CompleteAdding();
         writing.GetAwaiter().GetResult();
         rows.Dispose();

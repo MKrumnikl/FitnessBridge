@@ -31,7 +31,7 @@ public partial class MainForm
             label.Margin = new Padding(3,1,3,2);
         foreach (var label in new[] {venuName,berryName,state})
             label.ForeColor = Muted;
-        foreach (var field in new[] {port,vrPort,wheel,pulseMin,pulseMax,pulseOutput,input,output,target})
+        foreach (var field in new[] {port,vrPort,hallInput,hallOutput,wheel,pulseMin,pulseMax,pulseOutput,input,output,target})
         {
             field.Width = 78;
             field.TextAlign = HorizontalAlignment.Right;
@@ -180,17 +180,18 @@ public partial class MainForm
     Control MappingPanel()
     {
         var grid = new TableLayoutPanel {
-            ColumnCount=7, RowCount=2, Dock=DockStyle.Top, AutoSize=true, Margin=Padding.Empty
+            ColumnCount=7, RowCount=3, Dock=DockStyle.Top, AutoSize=true, Margin=Padding.Empty
         };
         var zero = Hint("0");
         zero.Anchor = AnchorStyles.Right;
         Control[] fields = [
             Hint("Speed"),zero,Hint("–"),input,Hint("km/h   →   0 –"),output,Hint("VR units"),
-            Hint("Pulse"),pulseMin,Hint("–"),pulseMax,Hint("bpm   →   0 –"),pulseOutput,Hint("VR units")
+            Hint("Pulse"),pulseMin,Hint("–"),pulseMax,Hint("bpm   →   0 –"),pulseOutput,Hint("VR units"),
+            Hint("Hall"),new Label { Text="0",AutoSize=true,Anchor=AnchorStyles.Right,ForeColor=Muted },Hint("–"),hallInput,Hint("rpm   →   0 –"),hallOutput,Hint("VR units")
         ];
         for (int i=0;i<fields.Length;i++) grid.Controls.Add(fields[i],i%7,i/7);
         return Section("VR speed mapping", grid,
-            Hint("Pulse mapping requires one sensor and no trainer."),
+            Hint("Pulse mapping requires one sensor, no trainer and Hall mode off."),
             Row(Hint("CSC wheel circumference"),wheel,Hint("mm")));
     }
 
@@ -217,8 +218,10 @@ public partial class MainForm
             Row(Primary(start),Style(ActionButton("Stop UDP",Stop)),Hint("Speed every 500 ms   •   Pulse sent separately")),
             network);
         var mapping = MappingPanel();
-        var logging = Section("CSV recording",
-            Row(listen,vrPort,Primary(record)),csvStatus);
+        listen.Text = "Log VR";
+        hallStatus.Margin = new Padding(3,1,3,2);
+        var logging = Section("UDP input && CSV recording",
+            Row(Hint("Port"),vrPort,hallEnabled,listen,Primary(record)),hallStatus,csvStatus);
 
         var dashboard = new TableLayoutPanel {
             Dock=DockStyle.Top, AutoSize=true, Margin=Padding.Empty, ColumnCount=2, RowCount=6
@@ -261,14 +264,14 @@ public partial class MainForm
                 // Keep controls parented so Windows does not scale them again on resize.
                 dashboard.ColumnStyles.Add(new(SizeType.Percent,narrow ? 100 : 51));
                 dashboard.ColumnStyles.Add(new(SizeType.Percent,narrow ? 0 : 49));
-                int[] heights = narrow ? [158,255,115,158,195,115] : [158,255,115,0,0,0];
+                int[] heights = narrow ? [158,255,115,158,240,153] : [158,255,153,0,0,0];
                 foreach (var height in heights)
                     dashboard.RowStyles.Add(new(SizeType.Absolute,initialized ? LogicalToDeviceUnits(height) : height));
                 for(int i=0;i<sections.Length;i++)
                     dashboard.SetCellPosition(sections[i],narrow ? new(0,i/2 + 3*(i%2)) : new(i%2,i/2));
                 dashboard.ResumeLayout(true);
             }
-            int minHeight = !dashboard.Visible ? 300 : narrow ? 1260 : 795;
+            int minHeight = !dashboard.Visible ? 300 : narrow ? 1345 : 820;
             int minWidth = !dashboard.Visible ? 560 : narrow ? 610 : 1170;
             workspace.Size = new Size(Math.Max(LogicalToDeviceUnits(minWidth),bounds.Width),
                 Math.Max(LogicalToDeviceUnits(minHeight),bounds.Height));

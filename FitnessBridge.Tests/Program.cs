@@ -127,14 +127,16 @@ string path = Path.GetTempFileName();
 try
 {
     const string fragment = "\"setAngle\":-12.5,\"timestamp\":123,\"other\":\"a,b\"";
-    using (var log = new CsvLog(path,0))
+    using (var log = new CsvLog(path))
     {
+        using var listener = new UdpInput(0);
+        listener.SetLog(log);
         log.Record(stamp,"FTMS Treadmill","ABC",workout);
         log.Record(stamp,"VENU3",pulse:new Pulse(88));
         log.Record(stamp,"BM1000C",pulse:new Pulse(91,98,33));
         log.Record(stamp,"UDP_OUT","VENU3",speed:600);
         using var vr = new UdpClient(AddressFamily.InterNetwork);
-        var local = new IPEndPoint(IPAddress.Loopback,log.Port);
+        var local = new IPEndPoint(IPAddress.Loopback,listener.Port);
         foreach (var msg in new[]{"not json",fragment,"{\"sensor_id\":\"=cmd\",\"total_pulses\":42}"})
             await vr.SendAsync(Encoding.UTF8.GetBytes(msg),local);
         Check(SpinWait.SpinUntil(()=>log.Packets==3,3000),"VR UDP loopback");
@@ -161,10 +163,12 @@ try
         Check(records.Any(x=>x["vr_raw"]==fragment && x["setAngle"]=="-12.5" && x["timestamp"]=="123"),"CSV quoted JSON");
         Check(records.Any(x=>x["sensor_id"]=="'=cmd" && x["total_pulses"]=="42"),"CSV text safety");
     }
-    using (var fast = new CsvLog(path,0))
+    using (var fast = new CsvLog(path))
     {
+        using var listener = new UdpInput(0);
+        listener.SetLog(fast);
         using var vr = new UdpClient(AddressFamily.InterNetwork);
-        var local = new IPEndPoint(IPAddress.Loopback,fast.Port);
+        var local = new IPEndPoint(IPAddress.Loopback,listener.Port);
         var payload = Encoding.UTF8.GetBytes(fragment);
         for (int i=0;i<60;i++)
         {
@@ -177,7 +181,51 @@ try
     }
     var frames = File.ReadLines(path).Skip(1).ToArray();
     Check(frames.Sum(line=>int.Parse(line.Split(',')[^6]))==60,"all VR packets accounted for");
-    using (var offline = new CsvLog(path,null))
+    const string hallFrame = "\"sensor_id\":\"ESP8266RPMHALL\",\"pulse_rate\":75,\"timestamp\":123,\"total_pulses\":456,\"signal_strength\":-60,\"has_signal\":true";
+    var frameData = VrMessage.Parse("local",hallFrame);
+    var hall = HallSample.Decode(frameData,stamp)!;
+    Check(hall.Rpm==75 && hall.Fresh(stamp) && !hall.Fresh(stamp.AddSeconds(3)),"Hall freshness");
+    Check(HallSample.Decode(frameData with {Rate="0"},stamp)?.Rpm==0,"Hall zero");
+    Check(HallSample.Decode(frameData with {Signal="False"},stamp)==null &&
+        HallSample.Decode(frameData with {Rate="-1"},stamp)==null &&
+        HallSample.Decode(frameData with {Sensor="VENU3"},stamp)==null,"Hall rejects invalid values");
+    Check(legacy.MapHall(75)==900 && new Settings(HallInput:50,HallOutput:200).MapHall(25)==100,"Hall calibration");
+    using (var listener = new UdpInput(0))
+    using (var esp = new UdpClient(AddressFamily.InterNetwork))
+    {
+        var local = new IPEndPoint(IPAddress.Loopback,listener.Port);
+        async Task Emit(string text) => await esp.SendAsync(Encoding.UTF8.GetBytes(text),local);
+        await Emit(hallFrame);
+        Check(SpinWait.SpinUntil(()=>listener.Latest?.Rpm==75,3000),"Hall without CSV");
+        using (var session = new CsvLog(path))
+        {
+            listener.SetLog(session);
+            await Emit(hallFrame);
+            await Emit(fragment);
+            await Emit("{"+hallFrame+"}");
+            await Emit("{\"sensor_id\":\"ESP8266RPMHALL\"}");
+            Check(SpinWait.SpinUntil(()=>listener.HallPackets==4 && session.Packets==1,3000),"shared UDP");
+            Check(listener.Rejected==1 && listener.Latest==null,"invalid Hall clears speed");
+            listener.SetLog(null);
+        }
+        await Emit(hallFrame);
+        Check(SpinWait.SpinUntil(()=>listener.Latest?.Rpm==75,3000),"Hall after CSV stop");
+        await sender.Send(dest,legacy.MapHall(hall.Rpm),hall.Rpm,true);
+        var sent = await rx.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Check(Encoding.ASCII.GetString(sent.Buffer).StartsWith(prefix.Replace("21","900")+
+            "\"deviceID\":\"ESP8266RPM\",\"currentRPM\":75,\"timestamp\":"),"original ESP8266 output");
+    }
+    using (var reader = new Microsoft.VisualBasic.FileIO.TextFieldParser(path))
+    {
+        reader.SetDelimiters(",");
+        var header=reader.ReadFields()!;
+        var rows=new List<Dictionary<string,string>>();
+        while(!reader.EndOfData) rows.Add(header.Zip(reader.ReadFields()!).ToDictionary(x=>x.First,x=>x.Second));
+        Check(rows.Count==4 && rows.Count(r=>r["source"]=="ESP8266RPMHALL")==2,"Hall not aggregated");
+        Check(rows[0]["timestamp"]=="123" && rows[0]["total_pulses"]=="456" && rows[0]["cadence_rpm"]=="75" &&
+              rows[0]["heart_bpm"]=="" && rows[0]["signal_strength"]=="-60" && rows[0]["vr_raw"]==hallFrame,"Hall CSV");
+    }
+    using (var offline = new CsvLog(path))
     {
         for(int i=0;i<1000;i++) offline.Record(stamp,"BM1000C",pulse:new Pulse(70,98,i%100));
     }

@@ -87,7 +87,7 @@ Diagnostika ukládá surové notifikace obou senzorů. V seznamu se zobrazuje je
 
 ### Rychlost VR z tepu
 
-Bez trenažéru a s vypnutou simulací připojte právě jeden senzor (Venu nebo BerryMed). V řádku Pulse map nastavte dolní a horní mez tepu v bpm a výstupní rozsah VR. Nastavení se při zavření uloží odděleně od mapování trenažéru. Po Start UDP se kromě samostatných zpráv senzoru vysílá každých 500 ms také TheraVRBridge s přepočteným vrSpeed.
+Bez trenažéru, s vypnutým Use ESP8266 a s vypnutou simulací připojte právě jeden senzor (Venu nebo BerryMed). V řádku Pulse map nastavte dolní a horní mez tepu v bpm a výstupní rozsah VR. Nastavení se při zavření uloží odděleně od mapování trenažéru. Po Start UDP se kromě samostatných zpráv senzoru vysílá každých 500 ms také TheraVRBridge s přepočteným vrSpeed.
 
 Výchozí 0–180 bpm → 0–1200 VR znamená 90 bpm → 600 VR. Pro nulový pohyb do 60 bpm zadejte například 60–180 bpm → 0–1200 VR. Pak 120 bpm odpovídá 600 VR. Pod dolní mezí je výstup nulový. Nad horní mezí pokračuje přímka stejně jako u trenažéru. Výsledek se ořízne na celé číslo.
 
@@ -95,10 +95,10 @@ Simulace a připojený trenažér mají přednost i při nulové rychlosti. Při
 
 ## CSV záznam a příjem z VR
 
-1. Připojte požadovaná zařízení. Zapněte **VR input UDP** pro příjem zpráv z VR. Výchozí port 3001 odpovídá původnímu TheraTest1. VR musí posílat na IPv4 adresu počítače s FitnessBridge. Pokud běží na stejném PC, použijte 127.0.0.1. Port 3002 zůstává výchozím cílem pro opačný směr.
-2. Vyberte **Start CSV** a nový název souboru. Potvrzením přepsání existujícího souboru nahradíte jeho obsah. Příjem běží pouze během nahrávání na všech místních IPv4 rozhraních. Použijte důvěryhodnou síť. Jestliže port používá jiný program, změňte ho i ve VR nebo zrušte VR input UDP pro záznam samotných senzorů.
+1. Připojte požadovaná zařízení. Zapněte **Log VR** pro příjem zpráv z VR. Výchozí port 3001 odpovídá původnímu TheraTest1. VR musí posílat na IPv4 adresu počítače s FitnessBridge. Pokud běží na stejném PC, použijte 127.0.0.1. Port 3002 zůstává výchozím cílem pro opačný směr.
+2. Vyberte **Start CSV** a nový název souboru. Potvrzením přepsání existujícího souboru nahradíte jeho obsah. Příjem běží na všech místních IPv4 rozhraních během nahrávání s Log VR nebo při zapnutém Use ESP8266. Použijte důvěryhodnou síť. Jestliže port používá jiný program, změňte ho i ve VR nebo zrušte Log VR pro záznam samotných senzorů.
 3. **Start UDP** je nezávislé vysílání do VR. Pro samotný záznam není nutné. Sledujte počet zapsaných řádků, počet přijatých VR datagramů, neplatných zpráv a poslední přijatý úhel. Úhel pouze zaznamenáváme, trenažér se jím neřídí.
-4. **Stop CSV** uzavře příjem a dopíše frontu. Totéž proběhne při normálním zavření aplikace. Při chybě zápisu nebo přeplnění fronty se záznam zastaví a důvod se objeví v diagnostice. Nový záznam se po restartu nespustí automaticky.
+4. **Stop CSV** ukončí záznam a dopíše frontu. Totéž proběhne při normálním zavření aplikace. Při chybě zápisu nebo přeplnění fronty se záznam zastaví a důvod se objeví v diagnostice. Nový záznam se po restartu nespustí automaticky.
 
 CSV používá UTF-8 s BOM, čárku jako oddělovač a desetinnou tečku. V českém Excelu použijte import Z textu/CSV s oddělovačem čárka a pro desetinná čísla zvolte anglické národní prostředí. Každý řádek představuje jednu událost nebo souhrn příjmu z VR za 100 ms. Při porovnávání zdrojů použijte time_utc (čas přijetí či odeslání v UTC) a source. Prázdné pole znamená chybějící údaj, nikoliv nulu. Na rozdíl od původního sekundového výpisu se nekopírují stará měření do dalších řádků. Zápis na pozadí se průběžně vyprazdňuje přibližně po sekundě.
 
@@ -120,3 +120,18 @@ Příjem UDP zpracuje každý doručený datagram. CSV obsahuje jeden řádek za
 - vr_packets a vr_invalid udávají počet přijatých a z toho neplatných zpráv.
 - angle_samples udává počet číselných hodnot setAngle. Sloupce setAngle_mean, setAngle_min a setAngle_max obsahují jejich aritmetický průměr, minimum a maximum. Bez hodnoty úhlu zůstávají statistiky prázdné.
 - time_utc, setAngle, timestamp a vr_raw odpovídají poslední platné zprávě ve skupině. Jednotlivé dřívější zprávy v intervalu se neukládají. Při porovnávání s jinými senzory řaďte podle time_utc.
+
+## Wi-Fi Hallův senzor ESP8266
+
+1. Nastavte v senzoru jako cíl IPv4 adresu počítače s FitnessBridge a UDP port 3001. V sekci **UDP input & CSV recording** nastavte stejný port a zaškrtněte **Use ESP8266**. BLE ani spuštěné CSV nejsou potřeba. Příjem používá společný port s VR. Před změnou portu zastavte CSV a vypněte Use ESP8266.
+2. V **VR speed mapping** upravte řádek **Hall**. Výchozí převod 0–100 RPM → 0–1200 VR jednotek dává při 75 RPM hodnotu 900. Výstup se ořízne na celé číslo a nad horní mezí pokračuje lineárně. Pro původní výchozí rozsah TheraTest1 nastavte 50 a 200. Kalibrace a port se ukládají, použití senzoru se zapíná ručně.
+3. **Start UDP** posílá rychlost každých 500 ms na výstupní adresu (výchozí 127.0.0.1, port 3002). Zpráva TheraVRBridge obsahuje deviceID ESP8266RPM a currentRPM. Přednost má simulace, pak připojený BLE trenažér, pak zapnutý Hallův senzor a nakonec samostatný tepový senzor. Při zapnutém Hallově režimu je mapování tepu pozastavené i při výpadku. Po 3 sekundách bez vzorku nebo při neplatné hodnotě se po předchozím vysílání odešle jednou nula. Platné nulové otáčky se vysílají průběžně.
+4. **Start CSV** zapisuje každý přijatý rámec ESP8266RPMHALL samostatně, i při aktivním BLE trenažéru. Přepínač **Log VR** přidává agregované zprávy VR. Pokud port běží jen pro záznam VR, rámce ESP se také uloží, ale neřídí rychlost. **Stop CSV** nevypne samostatně zapnutý Hallův senzor.
+
+Příklad datagramu UTF-8 (lze i bez krajních závorek)
+
+~~~json
+{"sensor_id":"ESP8266RPMHALL","pulse_rate":75,"timestamp":123456789,"total_pulses":456,"has_signal":true,"signal_strength":-60}
+~~~
+
+Podle původní aplikace je pulse_rate přímo nezáporný celočíselný počet otáček za minutu. Výpočet nepoužívá rozdíl počítadel ani předpokládanou délku dráhy. CSV obsahuje cadence_rpm, původní pulse_rate, timestamp, total_pulses, případné has_signal a signal_strength, adresu ve vr_sender a původní text ve vr_raw. Neplatné rámce s rozpoznaným ID jsou ESP8266_INVALID. Čerstvost se určuje podle času příjmu. Předpokládá se jeden senzor na portu, při více vysílačích se stejným ID se použije poslední přijatá zpráva.

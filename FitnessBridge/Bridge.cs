@@ -7,7 +7,8 @@ namespace FitnessBridge;
 
 public record Settings(string Host="127.0.0.1", int Port=3002, decimal Input=15,
     int Output=1200, int Wheel=2100, bool Retry=false,
-    int PulseMin=0, int PulseMax=180, int PulseOutput=1200, int VrPort=3001)
+    int PulseMin=0, int PulseMax=180, int PulseOutput=1200, int VrPort=3001,
+    int HallInput=100, int HallOutput=1200)
 {
     static string FileName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FitnessBridge","settings.json");
     public static Settings Load() => File.Exists(FileName) ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FileName)) ?? new() : new();
@@ -16,6 +17,8 @@ public record Settings(string Host="127.0.0.1", int Port=3002, decimal Input=15,
         Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
         File.WriteAllText(FileName,JsonSerializer.Serialize(this));
     }
+    public int MapHall(int rpm) => (int)Math.Min(int.MaxValue,(long)rpm*HallOutput/HallInput);
+
     public int MapPulse(int bpm) => (int)Math.Min(int.MaxValue,
         (decimal)Math.Max(0, bpm - PulseMin) * PulseOutput / (PulseMax - PulseMin));
 
@@ -64,17 +67,17 @@ public record Sample(double Speed, DateTimeOffset Time)
 public sealed class UdpSender : IDisposable
 {
     readonly UdpClient client = new(AddressFamily.InterNetwork);
-    public static byte[] Packet(int speed, long time, double? rpm=null)
+    public static byte[] Packet(int speed, long time, double? rpm=null, bool hall=false)
     {
-        string extra = rpm is double r ? FormattableString.Invariant($"\"deviceID\":\"FitnessBridge\",\"currentRPM\":{(int)r},") : "";
+        string extra = rpm is double r ? FormattableString.Invariant($"\"deviceID\":\"{(hall ? HallSample.DeviceId : "FitnessBridge")}\",\"currentRPM\":{(int)r},") : "";
         return Encoding.ASCII.GetBytes(FormattableString.Invariant(
             $"\"sensor_id\":\"TheraVRBridge\",\"signal_strength\":\"99\",\"has_signal\":true,\"vrSpeed\":{speed},\"pulseRate\":50,{extra}\"timestamp\":{time}"));
     }
     public static async Task<IPEndPoint> Resolve(Settings settings) =>
         new((await Dns.GetHostAddressesAsync(settings.Host.Trim(),AddressFamily.InterNetwork)).First(),settings.Port);
-    public async Task Send(IPEndPoint endpoint,int speed,double? rpm=null)
+    public async Task Send(IPEndPoint endpoint,int speed,double? rpm=null,bool hall=false)
     {
-        await client.SendAsync(Packet(speed,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),rpm),endpoint);
+        await client.SendAsync(Packet(speed,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),rpm,hall),endpoint);
     }
     public async Task SendPulse(IPEndPoint endpoint, Pulse pulse, DateTimeOffset time)
     {

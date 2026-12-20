@@ -16,6 +16,11 @@ static class Program
 public partial class MainForm : Form
 {
     CsvLog? csv;
+    UdpInput? incoming;
+    readonly CheckBox hallEnabled = Option("Use ESP8266");
+    readonly Label hallStatus = Caption("Hall sensor off");
+    readonly NumericUpDown hallInput = Number(1,100000), hallOutput = Number(1,100000);
+    bool lastHall;
     readonly NumericUpDown vrPort = Number(1,65535);
     readonly CheckBox listen = new(){Text="VR input UDP",Checked=true,AutoSize=true,Margin=new Padding(6,7,5,3)};
     readonly Label csvStatus = Caption("CSV off");
@@ -82,7 +87,7 @@ public partial class MainForm : Form
         events.TopIndex=events.Items.Count-1;
     }
     Settings Config => new(host.Text,(int)port.Value,input.Value,(int)output.Value,(int)wheel.Value,retry.Checked,
-        (int)pulseMin.Value,(int)pulseMax.Value,(int)pulseOutput.Value,(int)vrPort.Value);
+        (int)pulseMin.Value,(int)pulseMax.Value,(int)pulseOutput.Value,(int)vrPort.Value,(int)hallInput.Value,(int)hallOutput.Value);
 
     public MainForm()
     {
@@ -122,7 +127,20 @@ public partial class MainForm : Form
         start.Click+=async (_,_)=>await Start(false);
         BuildDashboard(start);
         record.Click += (_,_) => Guard(ToggleCsv);
-        listen.CheckedChanged += (_,_) => vrPort.Enabled = listen.Checked && csv == null;
+        hallEnabled.CheckedChanged += (_,_) =>
+        {
+            try
+            {
+                if (hallEnabled.Checked) EnsureInput();
+                else ReleaseInput();
+                Note(hallEnabled.Checked ? $"ESP8266 listening on UDP {vrPort.Value}" : "ESP8266 speed off");
+            }
+            catch (Exception ex)
+            {
+                hallEnabled.Checked = false;
+                Note("Cannot start ESP8266: " + ex.Message);
+            }
+        };
         void Apply(Settings s)
         {
             host.Text=s.Host; port.Value=s.Port; input.Value=s.Input; output.Value=s.Output; wheel.Value=s.Wheel; retry.Checked=s.Retry;
@@ -130,6 +148,8 @@ public partial class MainForm : Form
             pulseMin.Value=s.PulseMin;
             pulseOutput.Value=s.PulseOutput;
             vrPort.Value=s.VrPort;
+            hallInput.Value=s.HallInput;
+            hallOutput.Value=s.HallOutput;
         }
         pulseMax.ValueChanged += (_,_) => pulseMin.Maximum = pulseMax.Value - 1;
         Apply(new());
@@ -146,6 +166,7 @@ public partial class MainForm : Form
         if (disposing && !IsDisposed)
         {
             timer.Dispose();
+            incoming?.Dispose();
             csv?.Dispose();
             venu.Dispose();
             berry.Dispose();
@@ -175,6 +196,22 @@ public partial class MainForm : Form
         return DeviceRow(attach,ActionButton("Disconnect",()=>sensor.Disconnect()),value,address);
     }
 
+    void EnsureInput()
+    {
+        if (incoming != null) return;
+        incoming = new UdpInput((int)vrPort.Value);
+        incoming.SetLog(csv,listen.Checked);
+        vrPort.Enabled = false;
+    }
+
+    void ReleaseInput()
+    {
+        if (hallEnabled.Checked || (csv != null && listen.Checked)) return;
+        incoming?.Dispose();
+        incoming = null;
+        vrPort.Enabled = csv == null;
+    }
+
     void ToggleCsv()
     {
         if (csv != null) { StopCsv(); return; }
@@ -184,13 +221,16 @@ public partial class MainForm : Form
         if (dialog.ShowDialog(this)!=DialogResult.OK) return;
         try
         {
-            csv = new CsvLog(dialog.FileName,listen.Checked ? (int)vrPort.Value : null);
+            if (listen.Checked) EnsureInput();
+            csv = new CsvLog(dialog.FileName);
+            incoming?.SetLog(csv,listen.Checked);
             record.Text = "Stop CSV";
             listen.Enabled = vrPort.Enabled = false;
             Note("Recording " + dialog.FileName);
         }
         catch (Exception ex)
         {
+            ReleaseInput();
             csvStatus.Text = "CSV not started";
             Note("CSV: " + ex.Message);
             MessageBox.Show(this,ex.Message,"Cannot start CSV",MessageBoxButtons.OK,MessageBoxIcon.Warning);
@@ -201,10 +241,12 @@ public partial class MainForm : Form
     {
         if (csv is not {} log) return;
         csv = null;
+        incoming?.SetLog(null);
+        ReleaseInput();
         log.Dispose();
         record.Text = "Start CSV";
         listen.Enabled = true;
-        vrPort.Enabled = listen.Checked;
+        vrPort.Enabled = incoming == null;
         csvStatus.Text = log.Error == null ? $"Saved {log.Written} rows" : "CSV error • see diagnostics";
         Note(log.Error ?? csvStatus.Text);
     }
@@ -315,7 +357,7 @@ public partial class MainForm : Form
     }
     void Stop()
     {
-        run++; endpoint=null; stream.Reset();
+        run++; endpoint=null; stream.Reset(); lastHall=false;
         host.Enabled=port.Enabled=test.Enabled=true;
         network.Text="UDP off";
     }
@@ -340,7 +382,7 @@ public partial class MainForm : Form
         var time = DateTimeOffset.UtcNow;
         try
         {
-            await udp.Send(dest,value,rpm);
+            await udp.Send(dest,value,rpm,origin == HallSample.DeviceId);
             count++; last=value;
             if (log == csv) log?.Record(time,"UDP_OUT",origin,speed:value);
         }
@@ -354,6 +396,18 @@ public partial class MainForm : Form
         lastTick=tick;
         if (reconnectAt!=0 && tick>=reconnectAt && selected!=null) _=Open(selected);
         var now=DateTimeOffset.Now;
+        if (incoming?.Error is string error)
+        {
+            Note("UDP input failed: " + error);
+            StopCsv();
+            hallEnabled.Checked = false;
+            ReleaseInput();
+        }
+        var hall = hallEnabled.Checked ? incoming?.Latest : null;
+        bool hallFresh = hall?.Fresh(now) == true;
+        hallStatus.Text = !hallEnabled.Checked ? "Hall sensor off" : hall == null
+            ? $"Waiting for ESP8266RPMHALL   •   Invalid {incoming?.Rejected}"
+            : $"{(hallFresh ? $"{hall.Rpm} rpm" : "STALE")}   •   Pulses {hall.Message.Pulses ?? "—"}   •   Timestamp {hall.Message.Timestamp ?? "—"}   •   {hall.Message.Sender}";
         if (csv is {} log)
         {
             if (log.Error != null) StopCsv();
@@ -377,9 +431,16 @@ public partial class MainForm : Form
         var watch = venu.Snapshot;
         var oximeter = berry.Snapshot;
         bool trainer = ble.Connected;
-        int? bpm = PulseSource.Select(sim,trainer,watch,oximeter,now);
+        bool useHall = hallEnabled.Checked && !sim && !trainer;
+        int? bpm = PulseSource.Select(sim,trainer || useHall,watch,oximeter,now);
         int? mapped = sim || (trainer && fresh) ? Config.Map(v!.Value) : null;
-        if (bpm is int pulse)
+        if (useHall)
+        {
+            mapped = hallFresh ? Config.MapHall(hall!.Rpm) : null;
+            headline = hallFresh ? $"{hall!.Rpm} rpm   →   {mapped} VR" : hall == null ? "— rpm" : "STALE";
+            description = $"ESP8266 Hall sensor   •   UDP {vrPort.Value}   •   Packets {incoming?.HallPackets}   •   Invalid {incoming?.Rejected}";
+        }
+        else if (bpm is int pulse)
         {
             mapped = Config.MapPulse(pulse);
             headline = $"{pulse} bpm   →   {mapped} VR";
@@ -400,7 +461,11 @@ public partial class MainForm : Form
         nextSend=nextSend>tick-500 ? nextSend+500 : tick+500;
         if (stream.Next(mapped) is not int value) return;
         string origin = mapped == null ? "Signal lost" : sim ? "Simulation" : trainer ? source?.Decoder?.Name ?? "Trainer"
-            : watch.Connected ? "VENU3" : "BM1000C";
-        await Send(endpoint,value,trainer && fresh && !sim && cadence?.Fresh(now)==true ? cadence.Speed : null,origin);
+            : useHall ? HallSample.DeviceId : watch.Connected ? "VENU3" : "BM1000C";
+        bool sendHall = mapped.HasValue ? useHall : lastHall;
+        lastHall = mapped.HasValue && useHall;
+        double? rpm = sendHall ? (mapped.HasValue ? hall!.Rpm : 0)
+            : trainer && fresh && !sim && cadence?.Fresh(now)==true ? cadence.Speed : null;
+        await Send(endpoint,value,rpm,sendHall ? HallSample.DeviceId : origin);
     }
 }
