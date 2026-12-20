@@ -1,5 +1,11 @@
 # FitnessBridge
 
+[![Generated with GPT 6.3 Astra](https://img.shields.io/badge/Generated_with-GPT_6.3_Astra-10A37F)](#vývoj-s-pomocí-ai)
+[![License GPL-3.0-or-later](https://img.shields.io/badge/License-GPLv3%2B-blue)](LICENSE)
+![Platform Windows](https://img.shields.io/badge/Platform-Windows-0078D4)
+![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)
+[![Tests for v1.0.0: 100 passed](https://img.shields.io/badge/Tests_v1.0.0-100_passed-brightgreen)](https://github.com/MKrumnikl/FitnessBridge/releases/tag/v1.0.0)
+
 [English version](README.md)
 
 Pasivní most z BLE do VR. Anglické rozhraní Windows Forms, Windows 10 od verze 2004 (build 19041) nebo Windows 11 x64. Pro fyzický trenažér je potřeba adaptér BLE. Po rozbalení archivu pro Windows x64 spusťte FitnessBridge.exe. Obsahuje i runtime. Aplikace je nepodepsaná a místní zásady Windows mohou její spuštění omezit.
@@ -59,6 +65,12 @@ V Protocols.cs implementujte IFitnessProtocolDecoder a zaregistrujte dvojici UUI
 
 Automatické testy používají syntetická data. Fyzické BLE, konkrétní model VIFITO, skutečný VR přijímač a přesnost kalibrace nebyly ověřeny.
 
+
+## Vývoj s pomocí AI
+
+Michal Krumnikl definoval požadavky, poskytl funkční referenční implementace a ověřil připojení fyzických zařízení. GPT 6.3 Astra mu pomáhal s návrhem architektury a uživatelského rozhraní, psaním a úpravami kódu, automatizovanými testy a dokumentací.
+
+Štítek testů uvádí výsledek pro [verzi 1.0.0](https://github.com/MKrumnikl/FitnessBridge/releases/tag/v1.0.0), u které prošlo všech 100 automatizovaných kontrol. Údaj se při dalších změnách kódu automaticky neaktualizuje.
 
 ## Autor a licence
 

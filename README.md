@@ -1,5 +1,11 @@
 # FitnessBridge
 
+[![Generated with GPT 6.3 Astra](https://img.shields.io/badge/Generated_with-GPT_6.3_Astra-10A37F)](#ai-assisted-development)
+[![License GPL-3.0-or-later](https://img.shields.io/badge/License-GPLv3%2B-blue)](LICENSE)
+![Platform Windows](https://img.shields.io/badge/Platform-Windows-0078D4)
+![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)
+[![Tests for v1.0.0: 100 passed](https://img.shields.io/badge/Tests_v1.0.0-100_passed-brightgreen)](https://github.com/MKrumnikl/FitnessBridge/releases/tag/v1.0.0)
+
 [Česká verze](README.cs.md)
 
 FitnessBridge is a Windows desktop app that converts fitness sensor readings into movement speed for a VR application. It reads Bluetooth Low Energy (BLE) devices and an ESP8266 Hall sensor, sends telemetry over UDP, and records sensor data and VR feedback to CSV. It never controls the trainer's motor, incline, or resistance.
@@ -186,6 +192,12 @@ The tests run as a console application and throw an exception on failure. They r
 On normal exit, FitnessBridge saves the UDP destination and input port, mapping ranges, wheel circumference, and reconnect preference in `%LOCALAPPDATA%\FitnessBridge\settings.json`. Saved values override the defaults. Start UDP transmission, Hall mode, and CSV recording manually each session.
 
 To add a trainer protocol, implement `IFitnessProtocolDecoder` in [Protocols.cs](FitnessBridge/Protocols.cs) and register the service and characteristic UUID pair in `Protocols.Create`. Return a `Telemetry` object with speed in km/h, use `Speed = null` for a frame without speed, and return `null` for malformed frames. Add representative packets and boundary cases to [FitnessBridge.Tests](FitnessBridge.Tests/Program.cs). Unknown UUIDs remain available for diagnostics.
+
+## AI-assisted development
+
+Michal Krumnikl defined the requirements, supplied working reference implementations, and tested the hardware integration with real devices. He used GPT 6.3 Astra to help design the architecture and user interface, write and revise code, develop automated tests, and prepare the documentation.
+
+The test badge reports the 100 automated checks that passed for [v1.0.0](https://github.com/MKrumnikl/FitnessBridge/releases/tag/v1.0.0). It is a release snapshot, not a live build status.
 
 ## Author and license
 
