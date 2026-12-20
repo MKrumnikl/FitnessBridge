@@ -4,9 +4,11 @@
 
 FitnessBridge is a Windows desktop app that converts fitness sensor readings into movement speed for a VR application. It reads Bluetooth Low Energy (BLE) devices and an ESP8266 Hall sensor, sends telemetry over UDP, and records sensor data and VR feedback to CSV. It never controls the trainer's motor, incline, or resistance.
 
+![FitnessBridge showing a simulated speed of 5.42 km/h and a preview of 433 VR units](docs/dashboard.png)
+
 ## Quick start without hardware
 
-Run `publish/FitnessBridge.exe` from a Windows x64 release, or [build from source](#build-and-test). The self-contained executable includes the .NET runtime. Local Windows application control policies may restrict unsigned executables.
+Extract the Windows x64 release ZIP and run `FitnessBridge.exe`, or [build from source](#build-and-test). The self-contained executable includes the .NET runtime. Local Windows application control policies may restrict unsigned executables.
 
 1. In **UDP output**, enter the IPv4 address or hostname and port of your VR receiver. The default is `127.0.0.1:3002` for a receiver on the same PC. With streaming off, **Test zero** sends one speed packet with `vrSpeed` set to zero.
 2. In **Speed simulator**, select **Simulation** and set **Target** to 5 km/h. The default mapping should show **Preview 400**. Enable **Ramp 2 km/h per second** to change speed gradually.
@@ -81,7 +83,7 @@ The **VR speed mapping** panel has three independent linear scales.
 
 Results are truncated to whole numbers. Values above the input maximum continue along the same line. For zero movement up to 60 bpm, set **Pulse** to 60–180 bpm and the output to 1200. At 120 bpm the result is 600. To reproduce the original TheraTest1 RPM scale, set **Hall** to 50 RPM and 200 VR units.
 
-**Speed source priority**, from highest to lowest, is:
+FitnessBridge selects the first eligible speed source in this order.
 
 1. Simulation.
 2. A connected BLE trainer, even at zero speed.

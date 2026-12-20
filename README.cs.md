@@ -2,7 +2,9 @@
 
 [English version](README.md)
 
-Pasivní most z BLE do VR. Anglické rozhraní Windows Forms, Windows 10 od verze 2004 (build 19041) nebo Windows 11 x64. Pro fyzický trenažér je potřeba adaptér BLE. Samostatný publish/FitnessBridge.exe obsahuje runtime. Aplikace je nepodepsaná a místní zásady Windows mohou její spuštění omezit.
+Pasivní most z BLE do VR. Anglické rozhraní Windows Forms, Windows 10 od verze 2004 (build 19041) nebo Windows 11 x64. Pro fyzický trenažér je potřeba adaptér BLE. Po rozbalení archivu pro Windows x64 spusťte FitnessBridge.exe. Obsahuje i runtime. Aplikace je nepodepsaná a místní zásady Windows mohou její spuštění omezit.
+
+![FitnessBridge v režimu simulace](docs/dashboard.png)
 
 ## Sestavení
 

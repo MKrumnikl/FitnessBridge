@@ -4,3 +4,10 @@
 /publish/
 .vs/
 /example_app/
+
+# Local measurements, diagnostic exports and settings
+*.csv
+fitness-log*.json
+settings.json
+*.user
+*.suo
