@@ -61,3 +61,34 @@ Automatické testy používají syntetická data. Fyzické BLE, konkrétní mode
 Copyright © Michal Krumnikl (michal.krumnikl@vsb.cz). Vytvořeno s pomocí GPT 6.3 Astra.
 
 FitnessBridge a jeho testy jsou dostupné pod GNU GPL verze 3 nebo novější (GPL-3.0-or-later), bez záruky. Úplný text je v [LICENSE](LICENSE). Při distribuci EXE poskytněte také odpovídající zdrojové kódy v souladu s oddílem 6 GPL. Původní example_app není součástí tohoto vydání. Licence a oznámení přibalených komponent najdete v okně About a v adresáři FitnessBridge/Licenses.
+
+## Garmin Venu 3 a oxymetr BerryMed BM1000C
+
+Každý senzor má nezávislé BLE spojení. Fungují současně s trenažérem, při simulaci rychlosti i samostatně. Python ani běžící původní skripty nejsou potřeba. Pokud skripty běží, ukončete je před připojením.
+
+1. Na hodinkách zapněte vysílání tepu přes Bluetooth. Zapněte oxymetr a nasaďte ho na prst.
+2. Stiskněte Scan. Ve společném seznamu BLE device vyberte Venu 3 a použijte Connect Venu. Připojení zastaví skenování, seznam zůstane dostupný.
+3. Vyberte BerryMed a použijte Connect BerryMed. Pokud zařízení v seznamu chybí, zopakujte Scan. Pro trenažér použijte Connect v řádku Trainer. Odpojení platí vždy pro daný řádek. Auto reconnect je společná volba.
+4. Zkontrolujte bpm, u BerryMed také SpO₂ a Pleth. Stale znamená nejméně 3 sekundy bez čerstvého vzorku. No valid signal označuje neplatný vzorek. Poslední tep se neopakuje.
+5. Start UDP zapne společný cíl pro všechny zdroje, Stop UDP je vypne. Packets počítá všechny úspěšně odeslané zprávy. Last vrSpeed patří jen trenažéru. Simulace mění pouze rychlost, připojené senzory nadále posílají skutečná data.
+
+### Formát dat ze senzorů
+
+Samostatné UTF-8 datagramy bez vnějších závorek kopírují heartrate_venu.py a oxymetr.py. Čas odpovídá místnímu času příjmu. Jeden platný vzorek vytváří jeden datagram, u oxymetru může jít až o 100 zpráv za sekundu. Interval 500 ms a konstantní pulseRate v TheraVRBridge zůstávají beze změny.
+
+~~~text
+"sensor_id":"VENU3","signal_strength":"1","has_signal":true,"pulse_rate":72,"timestamp":"2026-01-15 12:34:56.123456"
+"sensor_id":"BM1000C","signal_strength":"1","has_signal":true,"spo2":98,"pleth":50,"pulse_rate":140,"bargraph":50,"timestamp":"2026-01-15 12:34:56.123456"
+~~~
+
+Venu používá Heart Rate Measurement (180D/2A37). Profil lze vybrat ručně i pro jiný kompatibilní senzor, jeho zprávy pak také nesou označení VENU3. BerryMed používá pětibajtové rámce přes Transparent UART podle [knihovny Adafruit](https://github.com/adafruit/Adafruit_CircuitPython_BLE_BerryMed_Pulse_Oximeter). Pro kompatibilitu bargraph opakuje pleth. Oproti skriptu aplikace vynechává také chybějící kontakt, neplatný puls a SpO₂ nad 100. Jiné protokoly oxymetrů nejsou implementovány.
+
+Diagnostika ukládá surové notifikace obou senzorů. V seznamu se zobrazuje jen část rychlých notifikací BerryMed, export zachovává všechny do limitu historie. Export a UDP obsahují osobní údaje o měření. Používejte důvěryhodnou síť. Testy ověřují syntetické rámce a místní UDP, nikoli fyzické senzory.
+
+### Rychlost VR z tepu
+
+Bez trenažéru a s vypnutou simulací připojte právě jeden senzor (Venu nebo BerryMed). V řádku Pulse map nastavte dolní a horní mez tepu v bpm a výstupní rozsah VR. Nastavení se při zavření uloží odděleně od mapování trenažéru. Po Start UDP se kromě samostatných zpráv senzoru vysílá každých 500 ms také TheraVRBridge s přepočteným vrSpeed.
+
+Výchozí 0–180 bpm → 0–1200 VR znamená 90 bpm → 600 VR. Pro nulový pohyb do 60 bpm zadejte například 60–180 bpm → 0–1200 VR. Pak 120 bpm odpovídá 600 VR. Pod dolní mezí je výstup nulový. Nad horní mezí pokračuje přímka stejně jako u trenažéru. Výsledek se ořízne na celé číslo.
+
+Simulace a připojený trenažér mají přednost i při nulové rychlosti. Při odpojení trenažéru se může automaticky aktivovat pohyb podle tepu. Se dvěma připojenými senzory se tep na rychlost nepřevádí. Při ztrátě jediného zdroje, neplatném měření nebo po 3 sekundách bez nových dat odešle aplikace při nejbližším intervalu jednou nulovou rychlost a čeká na další platný zdroj.

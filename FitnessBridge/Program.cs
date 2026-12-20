@@ -16,6 +16,10 @@ static class Program
 public class MainForm : Form
 {
     readonly Bluetooth ble;
+    readonly PulseConnection venu, berry;
+    readonly Label venuValue = Caption("Disconnected"), berryValue = Caption("Disconnected");
+    readonly Label venuName = Caption(""), berryName = Caption("");
+    long lastPulseLog;
     readonly UdpSender udp = new();
     readonly Simulator simulator = new();
     readonly System.Windows.Forms.Timer timer = new(){Interval=100};
@@ -27,13 +31,15 @@ public class MainForm : Form
     readonly Button scan = ButtonFor("Scan"), connect = ButtonFor("Connect"), test = ButtonFor("Test zero");
     readonly CheckBox retry = Option("Auto reconnect"), simulation = Option("SIMULATION"), ramp = Option("Ramp 2 km/h per second");
     readonly TextBox host = new(){Width=160};
+    readonly NumericUpDown pulseMin = Number(0,299), pulseMax = Number(1,300), pulseOutput = Number(1,100000);
     readonly NumericUpDown port = Number(1,65535), input = Number(.01m,1000,2), output = Number(1,100000),
         wheel = Number(1,10000), target = Number(0,200,2);
     Device? selected;
     Channel? source;
     Sample? sample, cadence;
     Telemetry metrics = new();
-    bool scanning,busy,sending,wasLive,manual;
+    readonly SpeedStream stream = new();
+    bool scanning,busy,sending,manual;
     long reconnectAt,nextSend,lastTick=Environment.TickCount64,count;
     int session,run;
     int? last;
@@ -65,16 +71,24 @@ public class MainForm : Form
     {
         if (history.Count>=50000) history.Dequeue();
         history.Enqueue(entry);
+        // Keep full-rate frames for export without repainting the list at 100 Hz.
+        if (entry.Message == "BM1000C")
+        {
+            long tick = Environment.TickCount64;
+            if (tick - lastPulseLog < 250) return;
+            lastPulseLog = tick;
+        }
         if (events.Items.Count>=500) events.Items.RemoveAt(0);
         events.Items.Add(entry.ToString());
         events.TopIndex=events.Items.Count-1;
     }
-    Settings Config => new(host.Text,(int)port.Value,input.Value,(int)output.Value,(int)wheel.Value,retry.Checked);
+    Settings Config => new(host.Text,(int)port.Value,input.Value,(int)output.Value,(int)wheel.Value,retry.Checked,
+        (int)pulseMin.Value,(int)pulseMax.Value,(int)pulseOutput.Value);
 
     public MainForm()
     {
         Text="FitnessBridge   /   BLE to VR";
-        ClientSize=new(1020,740);
+        ClientSize=new(1020,810);
         MinimumSize=new(740,550);
         AutoScaleMode=AutoScaleMode.Dpi;
         Padding=new Padding(14);
@@ -82,10 +96,13 @@ public class MainForm : Form
         speed.Font=new Font("Segoe UI",30,FontStyle.Bold);
         speed.ForeColor=Color.Teal;
         simulation.ForeColor=Color.DarkOrange;
-        ble=new(a=>{
+        void Post(Action a) {
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(()=>Guard(a)); }
             catch(InvalidOperationException) {}
-        },Log);
+        }
+        ble = new(Post,Log);
+        venu = new(PulseDevice.Venu,Post,Log,Note,()=>retry.Checked,SendPulse);
+        berry = new(PulseDevice.BerryMed,Post,Log,Note,()=>retry.Checked,SendPulse);
         ble.Found+=Found;
         ble.ScanEnded+=()=>SetScan(false);
         ble.Added+=item=>channels.Items.Add(item);
@@ -93,7 +110,11 @@ public class MainForm : Form
         ble.Data+=Receive;
         scan.Click+=(_,_)=>Guard(()=>SetScan(!scanning));
         connect.Click+=async (_,_)=>{
-            if (devices.SelectedItem is Device d) await Open(d);
+            if (devices.SelectedItem is Device d)
+            {
+                if (d.Address == venu.Address || d.Address == berry.Address) Note("Device already assigned to a pulse sensor");
+                else await Open(d);
+            }
             else Note("Scan and select a device first");
         };
         retry.CheckedChanged+=(_,_)=>{ if (!retry.Checked) reconnectAt=0; };
@@ -101,7 +122,7 @@ public class MainForm : Form
             target.Value=0;
             simulator.Step(0,0,false);
             if (simulation.Checked) Drop(false);
-            scan.Enabled=connect.Enabled=!simulation.Checked;
+            connect.Enabled=!simulation.Checked;
             speed.ForeColor=simulation.Checked?Color.DarkOrange:Color.Teal;
             Note(simulation.Checked?"Simulation enabled":"BLE mode");
         };
@@ -110,12 +131,17 @@ public class MainForm : Form
         start.Click+=async (_,_)=>await Start(false);
         var top=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
         top.Controls.AddRange([
-            Row(Caption("Bluetooth LE"),devices,scan,connect,ActionButton("Disconnect",()=>Drop(false)),retry),
-            Row(state,Caption("CSC wheel mm"),wheel),
+            Row(Caption("BLE device"),devices,scan,retry),
+            Row(Caption("Trainer"),connect,ActionButton("Disconnect",()=>Drop(false)),state),
+            SensorRow("Venu",venu,venuValue,venuName),
+            SensorRow("BerryMed",berry,berryValue,berryName),
+            Row(Caption("CSC wheel mm"),wheel,Caption("Pulse sensors send separately on Start UDP")),
             Row(speed),Row(details),
             Row(simulation,Caption("Target km/h"),target,ramp,ActionButton("Stop motion",()=>{target.Value=0; simulator.Step(0,0,false);})),
             Row(Caption("UDP • IPv4 / host"),host,Caption("Port"),port,start,ActionButton("Stop UDP",Stop),test),
             Row(Caption("Map 0 –"),input,Caption("km/h to 0 –"),output,Caption("VR units   •   500 ms")),
+            Row(Caption("Pulse map"),pulseMin,Caption("–"),pulseMax,Caption("bpm to 0 –"),pulseOutput,
+                Caption("VR units   •   One sensor only, no trainer")),
             Row(network)
         ]);
         var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,AutoScroll=true};
@@ -133,7 +159,11 @@ public class MainForm : Form
         void Apply(Settings s)
         {
             host.Text=s.Host; port.Value=s.Port; input.Value=s.Input; output.Value=s.Output; wheel.Value=s.Wheel; retry.Checked=s.Retry;
+            pulseMax.Value=s.PulseMax;
+            pulseMin.Value=s.PulseMin;
+            pulseOutput.Value=s.PulseOutput;
         }
+        pulseMax.ValueChanged += (_,_) => pulseMin.Maximum = pulseMax.Value - 1;
         Apply(new());
         Guard(()=>Apply(Settings.Load()));
         timer.Tick+=async (_,_)=>await TickAsync();
@@ -148,10 +178,43 @@ public class MainForm : Form
         if (disposing && !IsDisposed)
         {
             timer.Dispose();
+            venu.Dispose();
+            berry.Dispose();
             ble.Dispose();
             udp.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    Control SensorRow(string name, PulseConnection sensor, Label value, Label address)
+    {
+        value.Font = new Font(Font,FontStyle.Bold);
+        value.ForeColor = Color.Teal;
+        var attach = ButtonFor("Connect " + name);
+        attach.Click += (_,_) => Guard(() =>
+        {
+            if (devices.SelectedItem is not Device d) { Note("Scan and select a device first"); return; }
+            if (venu.Address == d.Address || berry.Address == d.Address ||
+                ((busy || ble.Connected || reconnectAt != 0) && selected?.Address == d.Address))
+            {
+                Note("Device already assigned. Disconnect it first.");
+                return;
+            }
+            SetScan(false);
+            _ = sensor.Connect(d);
+        });
+        return Row(attach,ActionButton("Disconnect",()=>sensor.Disconnect()),value,address);
+    }
+
+    async void SendPulse(Pulse pulse, DateTimeOffset time)
+    {
+        if (endpoint is not {} dest) return;
+        int id = run;
+        try { await udp.SendPulse(dest,pulse,time); count++; }
+        catch (Exception ex)
+        {
+            if (id == run) { Note("Pulse UDP " + ex.Message); Stop(); }
+        }
     }
 
     void SetScan(bool active)
@@ -179,7 +242,7 @@ public class MainForm : Form
         SetScan(false);
         channels.Items.Clear();
         source=null; metrics=new(); sample=null; cadence=null;
-        connect.Enabled=scan.Enabled=!simulation.Checked;
+        connect.Enabled=!simulation.Checked;
         wheel.Enabled=true;
         reconnectAt=lost && retry.Checked ? Environment.TickCount64+5000 : 0;
         state.Text=reconnectAt!=0?"Disconnected • retry in 5 s":"Disconnected";
@@ -192,7 +255,7 @@ public class MainForm : Form
         selected=d;
         int id=session;
         busy=true;
-        connect.Enabled=scan.Enabled=wheel.Enabled=false;
+        connect.Enabled=wheel.Enabled=false;
         state.Text="Connecting "+d;
         Note(state.Text);
         try
@@ -246,7 +309,7 @@ public class MainForm : Form
     }
     void Stop()
     {
-        run++; endpoint=null; wasLive=false;
+        run++; endpoint=null; stream.Reset();
         host.Enabled=port.Enabled=test.Enabled=true;
         network.Text="UDP off";
     }
@@ -278,19 +341,41 @@ public class MainForm : Form
         lastTick=tick;
         if (reconnectAt!=0 && tick>=reconnectAt && selected!=null) _=Open(selected);
         var now=DateTimeOffset.Now;
+        venu.Tick(tick);
+        berry.Tick(tick);
+        venuValue.Text = venu.Display(now);
+        berryValue.Text = berry.Display(now);
+        venuName.Text = venu.DeviceLabel;
+        berryName.Text = berry.DeviceLabel;
         bool sim=simulation.Checked;
         bool fresh=sample?.Fresh(now)==true;
         double? v=sim ? simulator.Step((double)target.Value,dt,ramp.Checked) : sample?.Safe(now);
-        speed.Text=(sim?"SIMULATION   ":"")+(sim||fresh?$"{v:F2} km/h":sample==null?"— km/h":"STALE");
-        details.Text=sim?"Simulated speed":$"Last speed {sample?.Time:HH:mm:ss.fff}   •   {metrics.Rpm} rpm   {metrics.Meters} m   {metrics.Watts} W   {metrics.Grade} %   {metrics.Heart} bpm";
-        network.Text=$"{(endpoint==null?"UDP off":"UDP on • "+endpoint)}     Packets {count}     Last vrSpeed {last}     Preview {(v.HasValue?Config.Map(v.Value).ToString():"—")}";
+        string headline=(sim?"SIMULATION   ":"")+(sim||fresh?$"{v:F2} km/h":sample==null?"— km/h":"STALE");
+        string description=sim?"Simulated speed":$"Last speed {sample?.Time:HH:mm:ss.fff}   •   {metrics.Rpm} rpm   {metrics.Meters} m   {metrics.Watts} W   {metrics.Grade} %   {metrics.Heart} bpm";
+        var watch = venu.Snapshot;
+        var oximeter = berry.Snapshot;
+        bool trainer = ble.Connected;
+        int? bpm = PulseSource.Select(sim,trainer,watch,oximeter,now);
+        int? mapped = sim || (trainer && fresh) ? Config.Map(v!.Value) : null;
+        if (bpm is int pulse)
+        {
+            mapped = Config.MapPulse(pulse);
+            headline = $"{pulse} bpm   →   {mapped} VR";
+            description = $"Speed from {(watch.Connected ? "Venu" : "BerryMed")} • pulse mapping";
+        }
+        else if (!sim && !trainer && (watch.Connected || oximeter.Connected))
+        {
+            description = watch.Connected && oximeter.Connected
+                ? "Pulse mapping paused • disconnect one sensor to use pulse for speed"
+                : "Pulse mapping • waiting for a fresh reading";
+        }
+        // Commit only the final text so AutoSize never sees a temporary km/h label.
+        if (speed.Text != headline) speed.Text = headline;
+        if (details.Text != description) details.Text = description;
+        network.Text=$"{(endpoint==null?"UDP off":"UDP on • "+endpoint)}     Packets {count}     Last vrSpeed {last}     Preview {mapped?.ToString() ?? "—"}";
         if (endpoint==null || sending || tick<nextSend) return;
         nextSend=nextSend>tick-500 ? nextSend+500 : tick+500;
-        if (!sim && !fresh && !wasLive) return;
-        wasLive=sim||fresh;
-        await Send(endpoint,Config.Map(v??0),fresh && !sim && cadence?.Fresh(now)==true ? cadence.Speed : null);
+        if (stream.Next(mapped) is not int value) return;
+        await Send(endpoint,value,trainer && fresh && !sim && cadence?.Fresh(now)==true ? cadence.Speed : null);
     }
 }
-
-
-

@@ -25,7 +25,7 @@ class Channel(GattCharacteristic value,int wheel)
     public override string ToString() => $"{(Active?"ON":"--")}  {Decoder?.Name}  {value.Service.Uuid} / {value.Uuid}  {value.CharacteristicProperties}";
 }
 
-sealed class Bluetooth(Action<Action> post, Action<Entry> log) : IDisposable
+sealed class Bluetooth(Action<Action> post, Action<Entry> log, PulseDecoder? pulse = null) : IDisposable
 {
     BluetoothLEAdvertisementWatcher? watcher;
     BluetoothLEDevice? device;
@@ -34,6 +34,7 @@ sealed class Bluetooth(Action<Action> post, Action<Entry> log) : IDisposable
     public event Action<Device>? Found;
     public event Action<Channel>? Added;
     public event Action<Channel,Telemetry,DateTimeOffset>? Data;
+    public event Action<Pulse?,DateTimeOffset>? Measurement;
     public event Action? Lost;
     public event Action? ScanEnded;
     public bool Connected => device?.ConnectionStatus == BluetoothConnectionStatus.Connected;
@@ -51,7 +52,7 @@ sealed class Bluetooth(Action<Action> post, Action<Entry> log) : IDisposable
         watcher.Received += (sender,e) => post(() =>
         {
             if (watcher != sender) return;
-            Device found = new(e.BluetoothAddress,e.BluetoothAddressType,e.Advertisement.LocalName,e.RawSignalStrengthInDBm);
+            Device found = new(e.BluetoothAddress,e.BluetoothAddressType,e.Advertisement.LocalName.Trim('\0'),e.RawSignalStrengthInDBm);
             Found?.Invoke(found);
             string hex = string.Join(" ",e.Advertisement.DataSections.Select(s=>$"{s.DataType:X2}={Convert.ToHexString(Bytes(s.Data))}"));
             log(new(e.Timestamp,"ADV "+found,Hex:hex));
@@ -99,13 +100,15 @@ sealed class Bluetooth(Action<Action> post, Action<Entry> log) : IDisposable
                     channels.Add(item);
                     Added?.Invoke(item);
                     log(new(DateTimeOffset.Now,ch.CharacteristicProperties.ToString(),service.Uuid,ch.Uuid));
-                    if (item.Decoder != null)
+                    if (pulse?.Matches(service.Uuid,ch.Uuid) ?? (item.Decoder != null))
                         try { await Toggle(item); } catch(Exception ex) { log(new(DateTimeOffset.Now,ex.Message)); }
                 }
             }
             catch(Exception ex) { log(new(DateTimeOffset.Now,ex.Message)); }
         }
-        if (id==generation && !Connected) throw new IOException("Disconnected");
+        if (id == generation && !Connected) throw new IOException("Disconnected");
+        if (id == generation && pulse != null && !channels.Any(c => c.Active))
+            throw new NotSupportedException("No active pulse characteristic. Check device selection and broadcast mode.");
     }
     static void Check(GattCommunicationStatus status)
     {
@@ -145,6 +148,12 @@ sealed class Bluetooth(Action<Action> post, Action<Entry> log) : IDisposable
         {
             var item = channels.Find(x=>x.Value==sender);
             if (item == null) return;
+            if (pulse != null)
+            {
+                log(new(time,pulse.SensorId,sender.Service.Uuid,sender.Uuid,Convert.ToHexString(bytes)));
+                foreach (var value in pulse.Feed(bytes)) Measurement?.Invoke(value,time);
+                return;
+            }
             var data = item.Decoder?.Decode(bytes);
             log(new(time,item.Decoder == null ? "Raw" : item.Decoder.Name+" "+(data?.ToString()??"Invalid"),
                 sender.Service.Uuid,sender.Uuid,Convert.ToHexString(bytes)));
@@ -154,6 +163,7 @@ sealed class Bluetooth(Action<Action> post, Action<Entry> log) : IDisposable
     public void Disconnect()
     {
         generation++;
+        pulse?.Reset();
         if (device != null) device.ConnectionStatusChanged -= Status;
         foreach(var item in channels) item.Value.ValueChanged -= Received;
         channels.Clear();

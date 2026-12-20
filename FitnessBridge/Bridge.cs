@@ -6,7 +6,8 @@ using System.Text.Json;
 namespace FitnessBridge;
 
 public record Settings(string Host="127.0.0.1", int Port=3002, decimal Input=15,
-    int Output=1200, int Wheel=2100, bool Retry=false)
+    int Output=1200, int Wheel=2100, bool Retry=false,
+    int PulseMin=0, int PulseMax=180, int PulseOutput=1200)
 {
     static string FileName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FitnessBridge","settings.json");
     public static Settings Load() => File.Exists(FileName) ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FileName)) ?? new() : new();
@@ -15,7 +16,33 @@ public record Settings(string Host="127.0.0.1", int Port=3002, decimal Input=15,
         Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
         File.WriteAllText(FileName,JsonSerializer.Serialize(this));
     }
+    public int MapPulse(int bpm) => (int)Math.Min(int.MaxValue,
+        (decimal)Math.Max(0, bpm - PulseMin) * PulseOutput / (PulseMax - PulseMin));
+
     public int Map(double speed) => (int)Math.Min(int.MaxValue, (decimal)speed*Output/Input);
+}
+
+public record PulseSource(bool Connected, int? Bpm, DateTimeOffset Received)
+{
+    public static int? Select(bool simulation, bool trainer, PulseSource venu, PulseSource berry, DateTimeOffset now)
+    {
+        if (simulation || trainer || venu.Connected == berry.Connected) return null;
+        var source = venu.Connected ? venu : berry;
+        return (now - source.Received).TotalSeconds is >= 0 and < 3 ? source.Bpm : null;
+    }
+}
+
+// Emit a single stop when the active source becomes unavailable.
+public sealed class SpeedStream
+{
+    bool live;
+    public int? Next(int? mapped)
+    {
+        int? result = mapped ?? (live ? 0 : null);
+        live = mapped.HasValue;
+        return result;
+    }
+    public void Reset() => live = false;
 }
 
 public class Simulator
@@ -49,6 +76,9 @@ public sealed class UdpSender : IDisposable
     {
         await client.SendAsync(Packet(speed,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),rpm),endpoint);
     }
+    public async Task SendPulse(IPEndPoint endpoint, Pulse pulse, DateTimeOffset time)
+    {
+        await client.SendAsync(pulse.Packet(time), endpoint);
+    }
     public void Dispose() => client.Dispose();
 }
-
