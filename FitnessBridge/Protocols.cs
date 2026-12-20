@@ -1,7 +1,11 @@
 namespace FitnessBridge;
 
 public record Telemetry(double? Speed = null, double? Rpm = null, int? Meters = null,
-    int? Watts = null, double? Grade = null, int? Heart = null);
+    int? Watts = null, double? Grade = null, int? Heart = null,
+    double? AverageSpeed = null, double? AverageRpm = null, int? AveragePower = null,
+    int? Energy = null, int? EnergyHour = null, int? EnergyMinute = null,
+    int? Elapsed = null, int? Remaining = null, double? Met = null,
+    double? Ascent = null, double? Descent = null, int? Force = null);
 
 public interface IFitnessProtocolDecoder
 {
@@ -48,11 +52,22 @@ sealed class Ftms(string type, int[] widths) : IFitnessProtocolDecoder
             if (i+size > p.Length) return null;
             data = (type,bit) switch
             {
+                (_,1) => data with { AverageSpeed = U16(i)/100d },
+                ("Bike",3) => data with { AverageRpm = U16(i)/2d },
+                ("Bike",7) or ("Cross",9) => data with { AveragePower = (short)U16(i) },
+                ("Treadmill",4) or ("Cross",5) => data with { Ascent = U16(i)/10d, Descent = U16(i+2)/10d },
+                ("Treadmill",7) or ("Bike",8) or ("Cross",10) => data with {
+                    Energy = U16(i)==65535 ? null : U16(i),
+                    EnergyHour = U16(i+2)==65535 ? null : U16(i+2),
+                    EnergyMinute = p[i+4]==255 ? null : p[i+4] },
+                ("Treadmill",9) or ("Bike",10) or ("Cross",12) => data with { Met = p[i]/10d },
+                ("Treadmill",10) or ("Bike",11) or ("Cross",13) => data with { Elapsed = U16(i) },
+                ("Treadmill",11) or ("Bike",12) or ("Cross",14) => data with { Remaining = U16(i) },
                 ("Bike",2) => data with { Rpm = U16(i)/2d },
                 ("Bike",4) or ("Treadmill" or "Cross",2) => data with { Meters = U16(i)+(p[i+2]<<16) },
                 ("Treadmill",3) or ("Cross",6) => data with { Grade = (short)U16(i)/10d },
                 ("Bike",6) or ("Cross",8) => data with { Watts = (short)U16(i) },
-                ("Treadmill",12) => data with { Watts = (short)U16(i+2) },
+                ("Treadmill",12) => data with { Force = (short)U16(i), Watts = (short)U16(i+2) },
                 ("Treadmill",8) or ("Bike",9) or ("Cross",11) => data with { Heart = p[i] },
                 _ => data
             };

@@ -92,3 +92,31 @@ Bez trenažéru a s vypnutou simulací připojte právě jeden senzor (Venu nebo
 Výchozí 0–180 bpm → 0–1200 VR znamená 90 bpm → 600 VR. Pro nulový pohyb do 60 bpm zadejte například 60–180 bpm → 0–1200 VR. Pak 120 bpm odpovídá 600 VR. Pod dolní mezí je výstup nulový. Nad horní mezí pokračuje přímka stejně jako u trenažéru. Výsledek se ořízne na celé číslo.
 
 Simulace a připojený trenažér mají přednost i při nulové rychlosti. Při odpojení trenažéru se může automaticky aktivovat pohyb podle tepu. Se dvěma připojenými senzory se tep na rychlost nepřevádí. Při ztrátě jediného zdroje, neplatném měření nebo po 3 sekundách bez nových dat odešle aplikace při nejbližším intervalu jednou nulovou rychlost a čeká na další platný zdroj.
+
+## CSV záznam a příjem z VR
+
+1. Připojte požadovaná zařízení. Zapněte **VR input UDP** pro příjem zpráv z VR. Výchozí port 3001 odpovídá původnímu TheraTest1. VR musí posílat na IPv4 adresu počítače s FitnessBridge. Pokud běží na stejném PC, použijte 127.0.0.1. Port 3002 zůstává výchozím cílem pro opačný směr.
+2. Vyberte **Start CSV** a nový název souboru. Potvrzením přepsání existujícího souboru nahradíte jeho obsah. Příjem běží pouze během nahrávání na všech místních IPv4 rozhraních. Použijte důvěryhodnou síť. Jestliže port používá jiný program, změňte ho i ve VR nebo zrušte VR input UDP pro záznam samotných senzorů.
+3. **Start UDP** je nezávislé vysílání do VR. Pro samotný záznam není nutné. Sledujte počet zapsaných řádků, počet přijatých VR datagramů, neplatných zpráv a poslední přijatý úhel. Úhel pouze zaznamenáváme, trenažér se jím neřídí.
+4. **Stop CSV** uzavře příjem a dopíše frontu. Totéž proběhne při normálním zavření aplikace. Při chybě zápisu nebo přeplnění fronty se záznam zastaví a důvod se objeví v diagnostice. Nový záznam se po restartu nespustí automaticky.
+
+CSV používá UTF-8 s BOM, čárku jako oddělovač a desetinnou tečku. V českém Excelu použijte import Z textu/CSV s oddělovačem čárka a pro desetinná čísla zvolte anglické národní prostředí. Každý řádek představuje jednu událost nebo souhrn příjmu z VR za 100 ms. Při porovnávání zdrojů použijte time_utc (čas přijetí či odeslání v UTC) a source. Prázdné pole znamená chybějící údaj, nikoliv nulu. Na rozdíl od původního sekundového výpisu se nekopírují stará měření do dalších řádků. Zápis na pozadí se průběžně vyprazdňuje přibližně po sekundě.
+
+| source | Obsah |
+|---|---|
+| VR | vr_sender, setAngle, původní timestamp, sensor_id, pulse_rate, total_pulses a celý UTF-8 datagram ve vr_raw včetně dalších polí. Podporován je JSON objekt i fragment bez vnějších závorek. |
+| VR_INVALID | Interval bez platného JSON, poslední neplatný text a adresa odesílatele. |
+| FTMS Treadmill / Bike / Cross, CSC | Bluetooth adresa v device a dostupná data konkrétního rámce. Rychlost a průměr v km/h, kadence a průměr v rpm, metry, výkon a průměr ve W, sklon v %, tep, kcal, kcal/h, kcal/min, uplynulý a zbývající čas v sekundách, MET, převýšení a síla v N podle typu stroje. |
+| VENU3 / BM1000C | Platná měření heart_bpm. Navíc spo2_pct a pleth u oxymetru. |
+| Simulation | Rychlost simulátoru během simulace, zhruba desetkrát za sekundu. |
+| UDP_OUT | Úspěšně odeslané vrSpeed, původ hodnoty ve sloupci device včetně testovací nuly a ztráty signálu. |
+
+Při vysoké frekvenci oxymetru soubor rychle roste. Historie diagnostiky CSV neomezuje. Záznam obsahuje osobní měření, adresy a zprávy ze sítě. Text začínající znakem vzorce se při exportu chrání apostrofem. Soubory ukládejte mimo veřejně sdílené složky.
+
+### Agregace VR na 10 Hz
+
+Příjem UDP zpracuje každý doručený datagram. CSV obsahuje jeden řádek za neprázdný interval 100 ms pro každou kombinaci IP adresy a sensor_id. Zdrojový port se při seskupování ignoruje. Při zastavení se dopíše i poslední kratší interval. Čítače v okně stále ukazují jednotlivé datagramy. Záznam senzorů a vysílání do VR se nemění.
+
+- vr_packets a vr_invalid udávají počet přijatých a z toho neplatných zpráv.
+- angle_samples udává počet číselných hodnot setAngle. Sloupce setAngle_mean, setAngle_min a setAngle_max obsahují jejich aritmetický průměr, minimum a maximum. Bez hodnoty úhlu zůstávají statistiky prázdné.
+- time_utc, setAngle, timestamp a vr_raw odpovídají poslední platné zprávě ve skupině. Jednotlivé dřívější zprávy v intervalu se neukládají. Při porovnávání s jinými senzory řaďte podle time_utc.

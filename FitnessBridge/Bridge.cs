@@ -7,7 +7,7 @@ namespace FitnessBridge;
 
 public record Settings(string Host="127.0.0.1", int Port=3002, decimal Input=15,
     int Output=1200, int Wheel=2100, bool Retry=false,
-    int PulseMin=0, int PulseMax=180, int PulseOutput=1200)
+    int PulseMin=0, int PulseMax=180, int PulseOutput=1200, int VrPort=3001)
 {
     static string FileName => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FitnessBridge","settings.json");
     public static Settings Load() => File.Exists(FileName) ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FileName)) ?? new() : new();

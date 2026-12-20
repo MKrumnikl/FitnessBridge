@@ -37,7 +37,7 @@ Check(treadmill.Decode([1,1,82])==new Telemetry(Heart:82),"continuation");
 Check(treadmill.Decode([0,128,0,0])==null,"reserved");
 Check(treadmill.Decode([0,0,0,0,0])==null,"extra");
 Check(treadmill.Decode([0,0,0,0])?.Speed==0,"zero");
-Check(Ftms(0x2ad2).Decode([86,0,100,0,0,0,121,0,10,0,0,255,255])==new Telemetry(1,60.5,10,-1),"bike");
+Check(Ftms(0x2ad2).Decode([86,0,100,0,0,0,121,0,10,0,0,255,255])==new Telemetry(1,60.5,10,-1,AverageSpeed:0),"bike");
 Check(Ftms(0x2ace).Decode([8,1,0,200,0,1,2,3,4,50,0])==new Telemetry(2,Watts:50),"cross");
 Check(Protocols.Create(Guid.Empty,Protocols.Sig(0x2acd),0)==null,"unknown");
 var csc=Protocols.Create(Protocols.Sig(0x1816),Protocols.Sig(0x2a5b),2000)!;
@@ -111,4 +111,77 @@ var selectedPulse = PulseSource.Select(false,false,off,live,stamp);
 await sender.Send(dest,legacy.MapPulse(selectedPulse!.Value));
 var mappedPacket = await rx.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(3));
 Check(Encoding.ASCII.GetString(mappedPacket.Buffer).StartsWith(prefix.Replace("21","600")),"pulse vrSpeed UDP");
+var workout = treadmill.Decode([130,30,30,2,244,1,25,0,120,0,2,35,60,0,30,0,246,255,90,0]);
+Check(workout == new Telemetry(5.42, Watts:90, AverageSpeed:5, Energy:25, EnergyHour:120,
+    EnergyMinute:2, Met:3.5, Elapsed:60, Remaining:30, Force:-10),"extended treadmill");
+Check(Ftms(0x2ad2).Decode([137,0,121,0,250,0]) == new Telemetry(AverageRpm:60.5,AveragePower:250),"bike averages");
+Check(VrMessage.Parse("local","{\"setAngle\":-2.5}").Angle==-2.5,"VR object");
+Check(VrMessage.Parse("local","\"setAngle\":\"1.25\",\"timestamp\":42").Angle==1.25,"VR fragment");
+var window = new VrWindow();
+for (int i=0;i<10;i++) window.Add(stamp.AddMilliseconds(i*10),new VrMessage("local","{}",true,i-5));
+window.Add(stamp.AddMilliseconds(99), VrMessage.Parse("local","bad"));
+Check(window.Count==11 && window.Invalid==1 && window.Samples==10,"VR frame counts");
+Check(window.Min==-5 && window.Max==4 && window.Mean==-0.5,"VR angle statistics");
+Check(window.Last?.Angle==4 && window.Time==stamp.AddMilliseconds(90),"last valid VR frame");
+string path = Path.GetTempFileName();
+try
+{
+    const string fragment = "\"setAngle\":-12.5,\"timestamp\":123,\"other\":\"a,b\"";
+    using (var log = new CsvLog(path,0))
+    {
+        log.Record(stamp,"FTMS Treadmill","ABC",workout);
+        log.Record(stamp,"VENU3",pulse:new Pulse(88));
+        log.Record(stamp,"BM1000C",pulse:new Pulse(91,98,33));
+        log.Record(stamp,"UDP_OUT","VENU3",speed:600);
+        using var vr = new UdpClient(AddressFamily.InterNetwork);
+        var local = new IPEndPoint(IPAddress.Loopback,log.Port);
+        foreach (var msg in new[]{"not json",fragment,"{\"sensor_id\":\"=cmd\",\"total_pulses\":42}"})
+            await vr.SendAsync(Encoding.UTF8.GetBytes(msg),local);
+        Check(SpinWait.SpinUntil(()=>log.Packets==3,3000),"VR UDP loopback");
+        Check(log.Invalid==1 && log.LastAngle=="-12.5","bad datagram recovery");
+    }
+    using (var parser = new Microsoft.VisualBasic.FileIO.TextFieldParser(path))
+    {
+        parser.SetDelimiters(",");
+        var header=parser.ReadFields()!;
+        var records = new List<Dictionary<string,string>>();
+        while(!parser.EndOfData)
+        {
+            var fields=parser.ReadFields()!;
+            Check(fields.Length==header.Length,"CSV field count");
+            records.Add(header.Zip(fields).ToDictionary(x=>x.First,x=>x.Second));
+        }
+        var feedback = records.Where(r=>r["source"].StartsWith("VR")).ToList();
+        Check(feedback.Sum(r=>int.Parse(r["vr_packets"]))==3,"CSV close flush");
+        Check(feedback.Sum(r=>int.Parse(r["vr_invalid"]))==1,"CSV invalid count");
+        Check(feedback.Single(r=>r["angle_samples"]=="1")["setAngle_mean"]=="-12.5","CSV angle mean");
+        Check(records[0]["speed_kmh"]=="5.42" && records[0]["energy_kcal"]=="25","CSV invariant");
+        Check(records[1]["heart_bpm"]=="88" && records[2]["spo2_pct"]=="98","CSV sensors");
+        Check(records[3]["vrSpeed"]=="600","CSV output");
+        Check(records.Any(x=>x["vr_raw"]==fragment && x["setAngle"]=="-12.5" && x["timestamp"]=="123"),"CSV quoted JSON");
+        Check(records.Any(x=>x["sensor_id"]=="'=cmd" && x["total_pulses"]=="42"),"CSV text safety");
+    }
+    using (var fast = new CsvLog(path,0))
+    {
+        using var vr = new UdpClient(AddressFamily.InterNetwork);
+        var local = new IPEndPoint(IPAddress.Loopback,fast.Port);
+        var payload = Encoding.UTF8.GetBytes(fragment);
+        for (int i=0;i<60;i++)
+        {
+            await vr.SendAsync(payload,local);
+            await Task.Delay(5);
+        }
+        Check(SpinWait.SpinUntil(()=>fast.Packets==60 && fast.Written>=2,3000),"VR periodic flush");
+        Check(fast.Written<30,"VR downsampling");
+        Check(SpinWait.SpinUntil(()=>fast.Written>0,1000),"VR active recording");
+    }
+    var frames = File.ReadLines(path).Skip(1).ToArray();
+    Check(frames.Sum(line=>int.Parse(line.Split(',')[^6]))==60,"all VR packets accounted for");
+    using (var offline = new CsvLog(path,null))
+    {
+        for(int i=0;i<1000;i++) offline.Record(stamp,"BM1000C",pulse:new Pulse(70,98,i%100));
+    }
+    Check(File.ReadLines(path).Count()==1001,"CSV burst without VR");
+}
+finally { File.Delete(path); }
 Console.WriteLine($"{checks} checks passed, including UDP loopback");

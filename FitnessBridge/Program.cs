@@ -15,6 +15,11 @@ static class Program
 
 public class MainForm : Form
 {
+    CsvLog? csv;
+    readonly NumericUpDown vrPort = Number(1,65535);
+    readonly CheckBox listen = new(){Text="VR input UDP",Checked=true,AutoSize=true,Margin=new Padding(6,7,5,3)};
+    readonly Label csvStatus = Caption("CSV off");
+    readonly Button record = ButtonFor("Start CSV");
     readonly Bluetooth ble;
     readonly PulseConnection venu, berry;
     readonly Label venuValue = Caption("Disconnected"), berryValue = Caption("Disconnected");
@@ -83,7 +88,7 @@ public class MainForm : Form
         events.TopIndex=events.Items.Count-1;
     }
     Settings Config => new(host.Text,(int)port.Value,input.Value,(int)output.Value,(int)wheel.Value,retry.Checked,
-        (int)pulseMin.Value,(int)pulseMax.Value,(int)pulseOutput.Value);
+        (int)pulseMin.Value,(int)pulseMax.Value,(int)pulseOutput.Value,(int)vrPort.Value);
 
     public MainForm()
     {
@@ -142,7 +147,8 @@ public class MainForm : Form
             Row(Caption("Map 0 –"),input,Caption("km/h to 0 –"),output,Caption("VR units   •   500 ms")),
             Row(Caption("Pulse map"),pulseMin,Caption("–"),pulseMax,Caption("bpm to 0 –"),pulseOutput,
                 Caption("VR units   •   One sensor only, no trainer")),
-            Row(network)
+            Row(network),
+            Row(listen,vrPort,record,csvStatus)
         ]);
         var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,AutoScroll=true};
         layout.ColumnStyles.Add(new(SizeType.Percent,100));
@@ -156,12 +162,15 @@ public class MainForm : Form
         layout.Controls.Add(Row(Caption("Diagnostics • latest 500"),ActionButton("Clear",()=>{history.Clear();events.Items.Clear();}),
             ActionButton("Export JSON",Export), ActionButton("About",ShowAbout)));
         Controls.Add(layout);
+        record.Click += (_,_) => Guard(ToggleCsv);
+        listen.CheckedChanged += (_,_) => vrPort.Enabled = listen.Checked && csv == null;
         void Apply(Settings s)
         {
             host.Text=s.Host; port.Value=s.Port; input.Value=s.Input; output.Value=s.Output; wheel.Value=s.Wheel; retry.Checked=s.Retry;
             pulseMax.Value=s.PulseMax;
             pulseMin.Value=s.PulseMin;
             pulseOutput.Value=s.PulseOutput;
+            vrPort.Value=s.VrPort;
         }
         pulseMax.ValueChanged += (_,_) => pulseMin.Maximum = pulseMax.Value - 1;
         Apply(new());
@@ -169,7 +178,7 @@ public class MainForm : Form
         timer.Tick+=async (_,_)=>await TickAsync();
         timer.Start();
         FormClosing+=(_,_)=>{
-            timer.Stop(); Stop(); Guard(()=>Config.Save());
+            timer.Stop(); StopCsv(); Stop(); Guard(()=>Config.Save());
         };
     }
 
@@ -178,6 +187,7 @@ public class MainForm : Form
         if (disposing && !IsDisposed)
         {
             timer.Dispose();
+            csv?.Dispose();
             venu.Dispose();
             berry.Dispose();
             ble.Dispose();
@@ -206,8 +216,44 @@ public class MainForm : Form
         return Row(attach,ActionButton("Disconnect",()=>sensor.Disconnect()),value,address);
     }
 
+    void ToggleCsv()
+    {
+        if (csv != null) { StopCsv(); return; }
+        using SaveFileDialog dialog = new() {
+            Filter="CSV (*.csv)|*.csv", FileName=$"FitnessBridge-{DateTime.Now:yyyyMMdd-HHmmss}.csv"
+        };
+        if (dialog.ShowDialog(this)!=DialogResult.OK) return;
+        try
+        {
+            csv = new CsvLog(dialog.FileName,listen.Checked ? (int)vrPort.Value : null);
+            record.Text = "Stop CSV";
+            listen.Enabled = vrPort.Enabled = false;
+            Note("Recording " + dialog.FileName);
+        }
+        catch (Exception ex)
+        {
+            csvStatus.Text = "CSV not started";
+            Note("CSV: " + ex.Message);
+            MessageBox.Show(this,ex.Message,"Cannot start CSV",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }
+    }
+
+    void StopCsv()
+    {
+        if (csv is not {} log) return;
+        csv = null;
+        log.Dispose();
+        record.Text = "Start CSV";
+        listen.Enabled = true;
+        vrPort.Enabled = listen.Checked;
+        csvStatus.Text = log.Error == null ? $"Saved {log.Written} rows" : "CSV error • see diagnostics";
+        Note(log.Error ?? csvStatus.Text);
+    }
+
     async void SendPulse(Pulse pulse, DateTimeOffset time)
     {
+        bool ox = pulse.Spo2.HasValue;
+        csv?.Record(time,ox ? "BM1000C" : "VENU3", (ox ? berry : venu).Address?.ToString("X12"),pulse:pulse);
         if (endpoint is not {} dest) return;
         int id = run;
         try { await udp.SendPulse(dest,pulse,time); count++; }
@@ -284,6 +330,7 @@ public class MainForm : Form
     }
     void Receive(Channel item,Telemetry data,DateTimeOffset time)
     {
+        csv?.Record(time,item.Decoder!.Name,selected?.Address.ToString("X12"),data);
         if (simulation.Checked) return;
         if (item!=source)
         {
@@ -322,15 +369,22 @@ public class MainForm : Form
         {
             var dest=await UdpSender.Resolve(Config);
             if (id!=run) return;
-            if (once) { await Send(dest,0,null); Stop(); }
+            if (once) { await Send(dest,0,null,"Test"); Stop(); }
             else { endpoint=dest; nextSend=0; Note("UDP started "+dest); }
         }
         catch(Exception ex) { Note(ex.Message); if(id==run) Stop(); }
     }
-    async Task Send(IPEndPoint dest,int value,double? rpm)
+    async Task Send(IPEndPoint dest,int value,double? rpm,string origin)
     {
         sending=true;
-        try { await udp.Send(dest,value,rpm); count++; last=value; }
+        var log = csv;
+        var time = DateTimeOffset.UtcNow;
+        try
+        {
+            await udp.Send(dest,value,rpm);
+            count++; last=value;
+            if (log == csv) log?.Record(time,"UDP_OUT",origin,speed:value);
+        }
         catch(Exception ex) { Note("UDP "+ex.Message); Stop(); }
         finally { sending=false; }
     }
@@ -341,6 +395,12 @@ public class MainForm : Form
         lastTick=tick;
         if (reconnectAt!=0 && tick>=reconnectAt && selected!=null) _=Open(selected);
         var now=DateTimeOffset.Now;
+        if (csv is {} log)
+        {
+            if (log.Error != null) StopCsv();
+            else csvStatus.Text = $"Recording • {log.Written} rows" + (listen.Checked
+                ? $"   VR {log.Packets}   Invalid {log.Invalid}   Last angle {log.LastAngle ?? "—"}" : "");
+        }
         venu.Tick(tick);
         berry.Tick(tick);
         venuValue.Text = venu.Display(now);
@@ -373,9 +433,12 @@ public class MainForm : Form
         if (speed.Text != headline) speed.Text = headline;
         if (details.Text != description) details.Text = description;
         network.Text=$"{(endpoint==null?"UDP off":"UDP on • "+endpoint)}     Packets {count}     Last vrSpeed {last}     Preview {mapped?.ToString() ?? "—"}";
+        if (sim) csv?.Record(now,"Simulation",data:new Telemetry(v));
         if (endpoint==null || sending || tick<nextSend) return;
         nextSend=nextSend>tick-500 ? nextSend+500 : tick+500;
         if (stream.Next(mapped) is not int value) return;
-        await Send(endpoint,value,trainer && fresh && !sim && cadence?.Fresh(now)==true ? cadence.Speed : null);
+        string origin = mapped == null ? "Signal lost" : sim ? "Simulation" : trainer ? source?.Decoder?.Name ?? "Trainer"
+            : watch.Connected ? "VENU3" : "BM1000C";
+        await Send(endpoint,value,trainer && fresh && !sim && cadence?.Fresh(now)==true ? cadence.Speed : null,origin);
     }
 }
