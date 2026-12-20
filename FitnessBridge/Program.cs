@@ -13,7 +13,7 @@ static class Program
     }
 }
 
-public class MainForm : Form
+public partial class MainForm : Form
 {
     CsvLog? csv;
     readonly NumericUpDown vrPort = Number(1,65535);
@@ -55,12 +55,6 @@ public class MainForm : Form
     static CheckBox Option(string text) => new(){Text=text,AutoSize=true,Margin=new Padding(6,7,5,3)};
     static NumericUpDown Number(decimal min,decimal max,int places=0) =>
         new(){Width=85,DecimalPlaces=places,Maximum=max,Minimum=min,Increment=places==0?1:.1m};
-    static FlowLayoutPanel Row(params Control[] controls)
-    {
-        var row = new FlowLayoutPanel {AutoSize=true,WrapContents=false,Margin=Padding.Empty};
-        row.Controls.AddRange(controls);
-        return row;
-    }
     Button ActionButton(string name, Action action)
     {
         var b = ButtonFor(name);
@@ -92,15 +86,7 @@ public class MainForm : Form
 
     public MainForm()
     {
-        Text="FitnessBridge   /   BLE to VR";
-        ClientSize=new(1020,810);
-        MinimumSize=new(740,550);
-        AutoScaleMode=AutoScaleMode.Dpi;
-        Padding=new Padding(14);
-        BackColor=Color.WhiteSmoke;
-        speed.Font=new Font("Segoe UI",30,FontStyle.Bold);
-        speed.ForeColor=Color.Teal;
-        simulation.ForeColor=Color.DarkOrange;
+        ConfigureWindow();
         void Post(Action a) {
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(()=>Guard(a)); }
             catch(InvalidOperationException) {}
@@ -134,34 +120,7 @@ public class MainForm : Form
         test.Click+=async (_,_)=>await Start(true);
         var start=ButtonFor("Start UDP");
         start.Click+=async (_,_)=>await Start(false);
-        var top=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
-        top.Controls.AddRange([
-            Row(Caption("BLE device"),devices,scan,retry),
-            Row(Caption("Trainer"),connect,ActionButton("Disconnect",()=>Drop(false)),state),
-            SensorRow("Venu",venu,venuValue,venuName),
-            SensorRow("BerryMed",berry,berryValue,berryName),
-            Row(Caption("CSC wheel mm"),wheel,Caption("Pulse sensors send separately on Start UDP")),
-            Row(speed),Row(details),
-            Row(simulation,Caption("Target km/h"),target,ramp,ActionButton("Stop motion",()=>{target.Value=0; simulator.Step(0,0,false);})),
-            Row(Caption("UDP • IPv4 / host"),host,Caption("Port"),port,start,ActionButton("Stop UDP",Stop),test),
-            Row(Caption("Map 0 –"),input,Caption("km/h to 0 –"),output,Caption("VR units   •   500 ms")),
-            Row(Caption("Pulse map"),pulseMin,Caption("–"),pulseMax,Caption("bpm to 0 –"),pulseOutput,
-                Caption("VR units   •   One sensor only, no trainer")),
-            Row(network),
-            Row(listen,vrPort,record,csvStatus)
-        ]);
-        var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,AutoScroll=true};
-        layout.ColumnStyles.Add(new(SizeType.Percent,100));
-        foreach(float weight in new float[]{0,38,0,62,0})
-            layout.RowStyles.Add(weight==0?new(SizeType.AutoSize):new(SizeType.Percent,weight));
-        layout.Controls.Add(top);
-        layout.Controls.Add(channels);
-        layout.Controls.Add(Row(Caption("GATT • service / characteristic"),
-            ActionButton("Read",()=>Inspect(false)),ActionButton("Toggle subscription",()=>Inspect(true))));
-        layout.Controls.Add(events);
-        layout.Controls.Add(Row(Caption("Diagnostics • latest 500"),ActionButton("Clear",()=>{history.Clear();events.Items.Clear();}),
-            ActionButton("Export JSON",Export), ActionButton("About",ShowAbout)));
-        Controls.Add(layout);
+        BuildDashboard(start);
         record.Click += (_,_) => Guard(ToggleCsv);
         listen.CheckedChanged += (_,_) => vrPort.Enabled = listen.Checked && csv == null;
         void Apply(Settings s)
@@ -213,7 +172,7 @@ public class MainForm : Form
             SetScan(false);
             _ = sensor.Connect(d);
         });
-        return Row(attach,ActionButton("Disconnect",()=>sensor.Disconnect()),value,address);
+        return DeviceRow(attach,ActionButton("Disconnect",()=>sensor.Disconnect()),value,address);
     }
 
     void ToggleCsv()
@@ -411,7 +370,10 @@ public class MainForm : Form
         bool fresh=sample?.Fresh(now)==true;
         double? v=sim ? simulator.Step((double)target.Value,dt,ramp.Checked) : sample?.Safe(now);
         string headline=(sim?"SIMULATION   ":"")+(sim||fresh?$"{v:F2} km/h":sample==null?"— km/h":"STALE");
-        string description=sim?"Simulated speed":$"Last speed {sample?.Time:HH:mm:ss.fff}   •   {metrics.Rpm} rpm   {metrics.Meters} m   {metrics.Watts} W   {metrics.Grade} %   {metrics.Heart} bpm";
+        string description=sim ? "Simulated speed" :
+            $"Last speed {sample?.Time.ToString("HH:mm:ss.fff") ?? "—"}   •   {metrics.Rpm?.ToString() ?? "—"} rpm   " +
+            $"{metrics.Meters?.ToString() ?? "—"} m   {metrics.Watts?.ToString() ?? "—"} W   " +
+            $"{metrics.Grade?.ToString() ?? "—"} %   {metrics.Heart?.ToString() ?? "—"} bpm";
         var watch = venu.Snapshot;
         var oximeter = berry.Snapshot;
         bool trainer = ble.Connected;
@@ -432,7 +394,7 @@ public class MainForm : Form
         // Commit only the final text so AutoSize never sees a temporary km/h label.
         if (speed.Text != headline) speed.Text = headline;
         if (details.Text != description) details.Text = description;
-        network.Text=$"{(endpoint==null?"UDP off":"UDP on • "+endpoint)}     Packets {count}     Last vrSpeed {last}     Preview {mapped?.ToString() ?? "—"}";
+        network.Text=$"{(endpoint==null?"UDP off":"UDP on • "+endpoint)}     Packets {count}     Last vrSpeed {last?.ToString() ?? "—"}     Preview {mapped?.ToString() ?? "—"}";
         if (sim) csv?.Record(now,"Simulation",data:new Telemetry(v));
         if (endpoint==null || sending || tick<nextSend) return;
         nextSend=nextSend>tick-500 ? nextSend+500 : tick+500;
