@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<OutputType>WinExe</OutputType>
+<TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+<UseWindowsForms>true</UseWindowsForms>
+<ImplicitUsings>enable</ImplicitUsings>
+<Nullable>enable</Nullable>
+<Authors>Michal Krumnikl</Authors>
+<Copyright>Copyright © Michal Krumnikl</Copyright>
+<PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
+</PropertyGroup>
+<ItemGroup>
+  <EmbeddedResource Include="../LICENSE" LogicalName="GPL" />
+  <EmbeddedResource Include="Licenses/*.txt" LogicalName="%(Filename)" />
+</ItemGroup>
+</Project>
+

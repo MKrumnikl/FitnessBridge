@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="FitnessBridge.Tests/FitnessBridge.Tests.csproj" />
+  <Project Path="FitnessBridge/FitnessBridge.csproj" />
+</Solution>

@@ -1,0 +1,6 @@
+/.build/
+/FitnessBridge*/bin/
+/FitnessBridge*/obj/
+/publish/
+.vs/
+/example_app/
