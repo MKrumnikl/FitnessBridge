@@ -1,137 +1,192 @@
 # FitnessBridge
 
-Pasivní most z BLE do VR. Anglické rozhraní Windows Forms, Windows 10 od verze 2004 (build 19041) nebo Windows 11 x64. Pro fyzický trenažér je potřeba adaptér BLE. Samostatný publish/FitnessBridge.exe obsahuje runtime. Aplikace je nepodepsaná a místní zásady Windows mohou její spuštění omezit.
+[Česká verze](README.cs.md)
 
-## Sestavení
+FitnessBridge is a Windows desktop app that converts fitness sensor readings into movement speed for a VR application. It reads Bluetooth Low Energy (BLE) devices and an ESP8266 Hall sensor, sends telemetry over UDP, and records sensor data and VR feedback to CSV. It never controls the trainer's motor, incline, or resistance.
 
-V kořeni projektu s .NET 10 SDK a přístupem k NuGet pro Windows SDK a runtime balíčky spusťte v PowerShellu
+## Quick start without hardware
 
-~~~powershell
-dotnet build FitnessBridge.slnx -c Release
-dotnet run --project FitnessBridge.Tests -c Release
-dotnet run --project FitnessBridge -c Release
-dotnet publish FitnessBridge -r win-x64 -c Release --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+Run `publish/FitnessBridge.exe` from a Windows x64 release, or [build from source](#build-and-test). The self-contained executable includes the .NET runtime. Local Windows application control policies may restrict unsigned executables.
+
+1. In **UDP output**, enter the IPv4 address or hostname and port of your VR receiver. The default is `127.0.0.1:3002` for a receiver on the same PC. With streaming off, **Test zero** sends one speed packet with `vrSpeed` set to zero.
+2. In **Speed simulator**, select **Simulation** and set **Target** to 5 km/h. The default mapping should show **Preview 400**. Enable **Ramp 2 km/h per second** to change speed gradually.
+3. Select **Start UDP**. Check **Last vrSpeed** and **Packets**. The counter includes all locally sent datagrams. It cannot confirm delivery.
+4. Select **Stop motion** and wait for **Last vrSpeed** to show zero before selecting **Stop UDP**. Stopping transmission alone does not send a final zero.
+
+Simulation disconnects the BLE trainer. Connected pulse sensors continue to report real measurements.
+
+## Network settings
+
+| Direction | Default | What uses it |
+| --- | --- | --- |
+| FitnessBridge → VR | `127.0.0.1:3002` | Speed and separate pulse sensor messages |
+| VR → FitnessBridge | UDP 3001 | Feedback recorded while **Log VR** and CSV recording are active |
+| ESP8266 → FitnessBridge | UDP 3001 | Hall sensor readings on the same input socket |
+
+For a remote sender, use the IPv4 address of the PC running FitnessBridge. The input socket listens on all local IPv4 interfaces while **Use ESP8266** is enabled or CSV recording is active with **Log VR** selected. To change the input port, stop CSV recording and disable **Use ESP8266** first. Update the sending devices to match.
+
+Use a trusted network. UDP traffic is unencrypted, and recordings can contain personal measurements, device addresses, and network messages.
+
+## Connect a device
+
+### BLE trainer
+
+Use a BLE adapter on Windows 10 version 2004 (build 19041) or later, or Windows 11 x64. Turn off **Simulation**, wake the trainer, and disconnect any phone app that holds the connection. Pair in Windows if required.
+
+1. For a cycling speed sensor, enter the actual **CSC wheel circumference** in millimetres before connecting. The default is 2100 mm.
+2. Select **Scan**, choose the device by name and address, then select **Connect trainer**.
+3. Check **Live telemetry** and the **GATT** list. Select **Start UDP** when ready.
+
+**Auto reconnect** retries the same Bluetooth address after five seconds. Scan again if the address changes. Each **Disconnect** button applies to its own device.
+
+| Protocol | Service / characteristic | Interpretation |
+| --- | --- | --- |
+| [Fitness Machine Service (FTMS)](https://www.bluetooth.com/specifications/specs/fitness-machine-service-1-0-1/) | `1826` / Treadmill `2ACD`, Indoor Bike `2AD2`, Cross Trainer `2ACE` | Little-endian speed in 0.01 km/h units. Flags identify optional fields. A **More Data** frame omits speed and does not refresh its timestamp. |
+| [Cycling Speed and Cadence (CSC)](https://www.bluetooth.com/specifications/specs/cycling-speed-and-cadence-service-1-0/) | `1816` / `2A5B` | Speed requires two distinct wheel events. Crank events alone provide cadence. |
+
+CSC speed in km/h equals the change in wheel revolutions multiplied by wheel circumference in metres and 3.6, divided by elapsed seconds. The event clock runs at 1024 ticks per second. Slow wheel events can exceed the freshness timeout. Fresh FTMS speed takes priority over CSC. Use **Toggle subscription** to disable an unwanted feed.
+
+### Garmin Venu 3 and BerryMed BM1000C
+
+The watch and oximeter have independent BLE connections. You can use both with a trainer or the simulator. No Python installation is required. Close any running reference scripts before connecting.
+
+1. Enable Bluetooth heart rate broadcasting on the watch. Switch on the oximeter and place it on a finger.
+2. Select **Scan**, choose the watch in the shared list, then select **Connect Venu**.
+3. Choose the oximeter and select **Connect BerryMed**. Connecting stops the scan but keeps the device list. Scan again if necessary.
+4. Check the heart rate in bpm and, for BerryMed, SpO₂ and Pleth. **Stale** means no fresh reading for at least three seconds. **No valid signal** indicates an invalid sample.
+
+The Venu profile reads the standard Heart Rate Measurement characteristic (`180D` / `2A37`). Other compatible sensors connected through this profile also use the outgoing ID `VENU3`. BerryMed uses five-byte Transparent UART frames as described by the [Adafruit library](https://github.com/adafruit/Adafruit_CircuitPython_BLE_BerryMed_Pulse_Oximeter). Missing finger contact, invalid pulse readings, and SpO₂ values above 100 are rejected. Other oximeter protocols are unsupported.
+
+### ESP8266 Wi-Fi Hall sensor
+
+Configure the ESP8266 to send UDP to the FitnessBridge PC on port 3001. In **UDP input & CSV recording**, confirm the port and select **Use ESP8266**. Neither BLE nor CSV recording is required. The dashboard shows RPM, total pulses, the sensor timestamp, and the sender's address when available.
+
+The input accepts a UTF-8 JSON object or the same fields without outer braces.
+
+~~~json
+{"sensor_id":"ESP8266RPMHALL","pulse_rate":75,"timestamp":123456789,"total_pulses":456,"has_signal":true,"signal_strength":-60}
 ~~~
 
-Testy jsou konzolový program. Při chybě skončí výjimkou. Vyžadují Windows a povolený UDP loopback. Adresář example_app není součástí řešení. Nastavení cíle, mapování, kola a reconnectu se ukládá při zavření do %LOCALAPPDATA%\FitnessBridge\settings.json. Vysílání se po startu vždy zapíná ručně.
+For this sensor, `pulse_rate` is a non-negative integer in **revolutions per minute**. FitnessBridge reads RPM directly and uses the local arrival time to determine freshness. It does not derive speed from the pulse counter. Use one Hall sensor per port. If several senders use the same ID, the latest message takes precedence.
 
-## Rychlý test
+## Map measurements to VR speed
 
-1. Nastavte IPv4 nebo hostname a port VR aplikace. Test zero odešle při vypnutém vysílání jediný paket s vrSpeed 0.
-2. Zapněte SIMULATION (odpojí BLE), nastavte Target km/h a případně Ramp pro změnu o 2 km/h za sekundu. Start UDP zahájí přenos. Sledujte Preview, Last vrSpeed a počet paketů. Počet potvrzuje lokální odeslání, nikoli doručení.
-3. Stop motion nastaví okamžitě nulu. Chcete-li před ukončením předat nulu, počkejte na Last vrSpeed 0 a až potom použijte Stop UDP. Stop UDP pouze vypne vysílání.
+The **VR speed mapping** panel has three independent linear scales.
 
-## Připojení
+| Row | Default input | Default output | Example |
+| --- | --- | --- | --- |
+| Speed | 0–15 km/h | 0–1200 VR units | 5.42 km/h → 433 |
+| Pulse | 0–180 bpm | 0–1200 VR units | 90 bpm → 600 |
+| Hall | 0–100 RPM | 0–1200 VR units | 75 RPM → 900 |
 
-Vypněte simulaci, probuďte trenažér a uvolněte případné spojení s telefonem. Pro CSC zadejte před připojením skutečný obvod kola v mm (výchozí 2100). Scan → vyberte zařízení podle názvu a adresy → Connect. Případné párování proveďte ve Windows. Auto reconnect opakuje pokus po 5 s na stejné adrese. Pokud se adresa mění, opakujte Scan. Disconnect ukončí spojení. Aplikace neovládá pohon ani odpor.
+Results are truncated to whole numbers. Values above the input maximum continue along the same line. For zero movement up to 60 bpm, set **Pulse** to 60–180 bpm and the output to 1200. At 120 bpm the result is 600. To reproduce the original TheraTest1 RPM scale, set **Hall** to 50 RPM and 200 VR units.
 
-- [Bluetooth SIG FTMS 1.0.1](https://www.bluetooth.com/specifications/specs/fitness-machine-service-1-0-1/) – 1826, Treadmill 2ACD, Indoor Bike 2AD2, Cross Trainer 2ACE. Rychlost v setinách km/h, little endian. Příznak More Data vynechává rychlost a neobnovuje její čas. Volitelná pole se čtou podle příznaků, doplňkové údaje zobrazují poslední známé hodnoty. Neplatné délky se odmítají.
-- [Bluetooth SIG CSC](https://www.bluetooth.com/specifications/specs/cycling-speed-and-cadence-service-1-0/) – 1816 / 2A5B. Rozdíl otáček kola krát obvod v metrech dělený časem v sekundách krát 3,6. Čas události má 1024 tiků za sekundu. Potřeba dvou různých vzorků. Samotné kliky poskytují pouze kadenci. Pomalé otáčky mohou překročit časový limit.
-- Při souběhu má čerstvá FTMS rychlost přednost před CSC. Přes Toggle subscription lze ostatní zdroje vypnout.
+**Speed source priority**, from highest to lowest, is:
 
-## UDP podle TheraTest1
+1. Simulation.
+2. A connected BLE trainer, even at zero speed.
+3. The ESP8266 when **Use ESP8266** is selected. This mode reserves speed control even if the Hall signal drops.
+4. Exactly one connected pulse sensor. With both sensors connected, pulse-based movement pauses. Each sensor still sends its own measurements.
 
-V example_app/TheraTest1/TheraTest1/Form1.cs volá timer1_Tick metodu sendUDP() zvlášť pro cycling a přijímající ESP8266. Designer nastavuje 500 ms. Bez obou zdrojů běžná větev nic neposílá. Nulový vstup prochází mapováním stejně jako ostatní hodnoty. Samostatné přetížení s FakeCycling je určeno pro zpětnou vazbu VR beatrate, používá camelCase a náhodná data. Pro BLE i simulaci používáme běžnou větev. Původní port 3001 slouží příjmu, výchozí cíl vysílání je 127.0.0.1:3002.
+Disconnecting a trainer can activate the next eligible source. Before the first valid speed, FitnessBridge waits. A measured zero is sent repeatedly. When an active source becomes unavailable and no replacement is eligible, FitnessBridge sends one zero at the next transmission interval and waits for fresh data. Speed and pulse readings expire after three seconds. UDP cannot guarantee delivery of the stop packet.
 
-Jeden ASCII datagram bez závorek, BOM či konce řádku, čas UTC v unixových sekundách
+## UDP message formats
+
+These examples show complete outgoing datagrams. Each is a sequence of JSON fields **without outer braces**, a byte order mark, or a trailing newline.
+
+### Speed
+
+FitnessBridge uses the regular `sendUDP()` format from the reference TheraTest1 application. It sends one ASCII speed datagram every 500 ms while data is available. The timestamp is Unix time in UTC seconds.
 
 ~~~text
-"sensor_id":"TheraVRBridge","signal_strength":"99","has_signal":true,"vrSpeed":21,"pulseRate":50,"timestamp":1700000000
+"sensor_id":"TheraVRBridge","signal_strength":"99","has_signal":true,"vrSpeed":433,"pulseRate":50,"timestamp":1700000000
 ~~~
 
-Při dostupné čerstvé kadenci před timestamp přibývá "deviceID":"FitnessBridge","currentRPM":60, podle kratší varianty ESP. Ostatní údaje původní DLL se nevymýšlejí. pulseRate 50 a signal_strength 99 jsou původní konstanty. Příjemce vyžadující konkrétní deviceID nebo všechna pole DLL je třeba ověřit ve VR.
+The legacy constants are `pulseRate` 50 and `signal_strength` "99". With fresh trainer cadence, FitnessBridge inserts `"deviceID":"FitnessBridge","currentRPM":60` before the timestamp. Hall mode uses the original ESP8266 device ID.
 
-Původní recalculateInputToOutput mapuje volitelný vstup (typicky RPM) mezi dvěma rozsahy a výsledek převede na int bez zaokrouhlení či omezení na horní mez. Profily mohou rozsahy změnit. Nový vstup je km/h, oba počátky jsou pevně 0. Výchozí rozsah je 0–15 km/h → 0–1200 VR jednotek. 5,42 km/h tak dá 433. Uložené hodnoty mají přednost. Pro požadovaných 100 VR jednotek při 10 km/h nastavte Map na 10 a 100. Převod RPM na fyzickou rychlost ze zdroje určit nelze.
+~~~text
+"sensor_id":"TheraVRBridge","signal_strength":"99","has_signal":true,"vrSpeed":900,"pulseRate":50,"deviceID":"ESP8266RPM","currentRPM":75,"timestamp":1700000000
+~~~
 
-Před prvním vzorkem se čeká. Skutečná nula se vysílá opakovaně. Po 3 sekundách bez rychlosti nebo při ztrátě zdroje se po předchozím přenosu jednou odešle nula a vysílání čeká na nová data. UDP nezaručuje doručení ani této nuly. Provoz na LAN je nešifrovaný.
+The reference application's separate `FakeCycling` overload used random values for VR beat-rate feedback. FitnessBridge omits those fields and unavailable proprietary DLL measurements. Check compatibility if your receiver requires a specific device ID or the full DLL payload.
 
-## Diagnostika a rozšíření
+### Pulse sensors
 
-Scan zaznamená adresu, RSSI a reklamní sekce ve formátu typ=hex. Po Connect najděte službu a charakteristiku v seznamu GATT. Read přečte vybranou hodnotu. Toggle subscription přepíná Notify nebo Indicate, ON označuje aktivní odběr. Jediné konfigurační zápisy jsou do descriptoru odběru. Některá zařízení vyžadují proprietární inicializaci, kterou aplikace neprovádí.
-
-U neznámého stroje zaznamenejte klid, několik úseků se známou konstantní rychlostí a zastavení. Poznamenejte si časy změn a hodnoty na displeji. Export JSON uloží posledních 50 000 záznamů včetně Time, Service, Characteristic a Hex, okno ukazuje posledních 500. Clear smaže i historii exportu. Export může obsahovat identifikátory okolních zařízení.
-
-V Protocols.cs implementujte IFitnessProtocolDecoder a zaregistrujte dvojici UUID v Protocols.Create. Vracejte Telemetry s rychlostí v km/h, null pro chybný rámec a Speed=null při chybějící rychlosti. Přidejte referenční pakety a hraniční případy do FitnessBridge.Tests. Neznámé UUID zůstávají pouze v diagnostice.
-
-Automatické testy používají syntetická data. Fyzické BLE, konkrétní model VIFITO, skutečný VR přijímač a přesnost kalibrace nebyly ověřeny.
-
-
-## Autor a licence
-
-Copyright © Michal Krumnikl (michal.krumnikl@vsb.cz). Vytvořeno s pomocí GPT 6.3 Astra.
-
-FitnessBridge a jeho testy jsou dostupné pod GNU GPL verze 3 nebo novější (GPL-3.0-or-later), bez záruky. Úplný text je v [LICENSE](LICENSE). Při distribuci EXE poskytněte také odpovídající zdrojové kódy v souladu s oddílem 6 GPL. Původní example_app není součástí tohoto vydání. Licence a oznámení přibalených komponent najdete v okně About a v adresáři FitnessBridge/Licenses.
-
-## Garmin Venu 3 a oxymetr BerryMed BM1000C
-
-Každý senzor má nezávislé BLE spojení. Fungují současně s trenažérem, při simulaci rychlosti i samostatně. Python ani běžící původní skripty nejsou potřeba. Pokud skripty běží, ukončete je před připojením.
-
-1. Na hodinkách zapněte vysílání tepu přes Bluetooth. Zapněte oxymetr a nasaďte ho na prst.
-2. Stiskněte Scan. Ve společném seznamu BLE device vyberte Venu 3 a použijte Connect Venu. Připojení zastaví skenování, seznam zůstane dostupný.
-3. Vyberte BerryMed a použijte Connect BerryMed. Pokud zařízení v seznamu chybí, zopakujte Scan. Pro trenažér použijte Connect v řádku Trainer. Odpojení platí vždy pro daný řádek. Auto reconnect je společná volba.
-4. Zkontrolujte bpm, u BerryMed také SpO₂ a Pleth. Stale znamená nejméně 3 sekundy bez čerstvého vzorku. No valid signal označuje neplatný vzorek. Poslední tep se neopakuje.
-5. Start UDP zapne společný cíl pro všechny zdroje, Stop UDP je vypne. Packets počítá všechny úspěšně odeslané zprávy. Last vrSpeed patří jen trenažéru. Simulace mění pouze rychlost, připojené senzory nadále posílají skutečná data.
-
-### Formát dat ze senzorů
-
-Samostatné UTF-8 datagramy bez vnějších závorek kopírují heartrate_venu.py a oxymetr.py. Čas odpovídá místnímu času příjmu. Jeden platný vzorek vytváří jeden datagram, u oxymetru může jít až o 100 zpráv za sekundu. Interval 500 ms a konstantní pulseRate v TheraVRBridge zůstávají beze změny.
+Each valid sample produces one UTF-8 datagram, following the reference scripts `heartrate_venu.py` and `oxymetr.py`. Timestamps use local arrival time. For compatibility, `bargraph` repeats `pleth`. The oximeter can produce up to 100 messages per second.
 
 ~~~text
 "sensor_id":"VENU3","signal_strength":"1","has_signal":true,"pulse_rate":72,"timestamp":"2026-01-15 12:34:56.123456"
 "sensor_id":"BM1000C","signal_strength":"1","has_signal":true,"spo2":98,"pleth":50,"pulse_rate":140,"bargraph":50,"timestamp":"2026-01-15 12:34:56.123456"
 ~~~
 
-Venu používá Heart Rate Measurement (180D/2A37). Profil lze vybrat ručně i pro jiný kompatibilní senzor, jeho zprávy pak také nesou označení VENU3. BerryMed používá pětibajtové rámce přes Transparent UART podle [knihovny Adafruit](https://github.com/adafruit/Adafruit_CircuitPython_BLE_BerryMed_Pulse_Oximeter). Pro kompatibilitu bargraph opakuje pleth. Oproti skriptu aplikace vynechává také chybějící kontakt, neplatný puls a SpO₂ nad 100. Jiné protokoly oxymetrů nejsou implementovány.
+## Record CSV and VR feedback
 
-Diagnostika ukládá surové notifikace obou senzorů. V seznamu se zobrazuje jen část rychlých notifikací BerryMed, export zachovává všechny do limitu historie. Export a UDP obsahují osobní údaje o měření. Používejte důvěryhodnou síť. Testy ověřují syntetické rámce a místní UDP, nikoli fyzické senzory.
+1. Connect the devices you want to record. Select **Log VR** to include incoming VR feedback. The input accepts JSON objects and fragments without outer braces.
+2. Select **Start CSV** and choose a file. Confirming an overwrite replaces the existing contents. Recording works independently of **Start UDP**.
+3. Monitor the row count, incoming VR datagrams, invalid messages, and last received angle. Feedback is recorded only. It never changes trainer settings.
+4. Select **Stop CSV** to flush pending rows. Closing the app normally also finishes the recording. An active Hall receiver continues after **Stop CSV**.
 
-### Rychlost VR z tepu
+If the port is busy, choose a free port on both ends. For BLE-only recording, clear **Log VR** and **Use ESP8266**. A write failure or full queue stops recording and reports the reason in the event log.
 
-Bez trenažéru, s vypnutým Use ESP8266 a s vypnutou simulací připojte právě jeden senzor (Venu nebo BerryMed). V řádku Pulse map nastavte dolní a horní mez tepu v bpm a výstupní rozsah VR. Nastavení se při zavření uloží odděleně od mapování trenažéru. Po Start UDP se kromě samostatných zpráv senzoru vysílá každých 500 ms také TheraVRBridge s přepočteným vrSpeed.
+CSV files use UTF-8 with a BOM, comma separators, and a decimal point. When importing into a spreadsheet, choose an English numeric locale if needed. Sort by `time_utc` and use `source` to compare devices. Blank cells indicate missing values. Text that could begin a spreadsheet formula is prefixed with an apostrophe.
 
-Výchozí 0–180 bpm → 0–1200 VR znamená 90 bpm → 600 VR. Pro nulový pohyb do 60 bpm zadejte například 60–180 bpm → 0–1200 VR. Pak 120 bpm odpovídá 600 VR. Pod dolní mezí je výstup nulový. Nad horní mezí pokračuje přímka stejně jako u trenažéru. Výsledek se ořízne na celé číslo.
+| CSV source | Recorded data |
+| --- | --- |
+| FTMS Treadmill, Bike, Cross or CSC | Device address and fields present in that frame. Depending on the trainer, these include speed, cadence, power and their averages, distance, incline, heart rate, energy and energy rates, elapsed and remaining time, MET, elevation gain and loss, and force. |
+| `VENU3`, `BM1000C` | Every valid `heart_bpm` reading, plus `spo2_pct` and `pleth` for the oximeter. |
+| `ESP8266RPMHALL`, `ESP8266_INVALID` | One row per recognized frame, including RPM, original rate, pulse count, sensor timestamp, signal fields, sender and raw text. Hall frames are also logged when only **Log VR** opens the input port. In that case they do not control speed. |
+| `Simulation` | Simulated speed approximately ten times per second. |
+| `UDP_OUT` | Sent `vrSpeed` and its source in `device`, including test and stop messages. |
+| `VR`, `VR_INVALID` | One summary per non-empty 100 ms window for each sender IP and sensor ID. The source port is ignored. |
 
-Simulace a připojený trenažér mají přednost i při nulové rychlosti. Při odpojení trenažéru se může automaticky aktivovat pohyb podle tepu. Se dvěma připojenými senzory se tep na rychlost nepřevádí. Při ztrátě jediného zdroje, neplatném měření nebo po 3 sekundách bez nových dat odešle aplikace při nejbližším intervalu jednou nulovou rychlost a čeká na další platný zdroj.
+### VR aggregation at 10 Hz
 
-## CSV záznam a příjem z VR
+The receiver processes every delivered datagram. The dashboard counts individual packets. Only incoming VR feedback is aggregated for CSV. The last partial interval is written when recording stops.
 
-1. Připojte požadovaná zařízení. Zapněte **Log VR** pro příjem zpráv z VR. Výchozí port 3001 odpovídá původnímu TheraTest1. VR musí posílat na IPv4 adresu počítače s FitnessBridge. Pokud běží na stejném PC, použijte 127.0.0.1. Port 3002 zůstává výchozím cílem pro opačný směr.
-2. Vyberte **Start CSV** a nový název souboru. Potvrzením přepsání existujícího souboru nahradíte jeho obsah. Příjem běží na všech místních IPv4 rozhraních během nahrávání s Log VR nebo při zapnutém Use ESP8266. Použijte důvěryhodnou síť. Jestliže port používá jiný program, změňte ho i ve VR nebo zrušte Log VR pro záznam samotných senzorů.
-3. **Start UDP** je nezávislé vysílání do VR. Pro samotný záznam není nutné. Sledujte počet zapsaných řádků, počet přijatých VR datagramů, neplatných zpráv a poslední přijatý úhel. Úhel pouze zaznamenáváme, trenažér se jím neřídí.
-4. **Stop CSV** ukončí záznam a dopíše frontu. Totéž proběhne při normálním zavření aplikace. Při chybě zápisu nebo přeplnění fronty se záznam zastaví a důvod se objeví v diagnostice. Nový záznam se po restartu nespustí automaticky.
+- `vr_packets` counts all messages in the window. `vr_invalid` counts malformed messages.
+- `angle_samples` counts numeric `setAngle` values. `setAngle_mean`, `setAngle_min`, and `setAngle_max` summarize them. These statistics stay blank if the window contains no numeric angles.
+- `time_utc`, `vr_sender`, `setAngle`, `timestamp`, `sensor_id`, `pulse_rate`, `total_pulses`, and `vr_raw` describe the last valid message. If none was valid, the row is marked `VR_INVALID` and retains the last invalid text.
 
-CSV používá UTF-8 s BOM, čárku jako oddělovač a desetinnou tečku. V českém Excelu použijte import Z textu/CSV s oddělovačem čárka a pro desetinná čísla zvolte anglické národní prostředí. Každý řádek představuje jednu událost nebo souhrn příjmu z VR za 100 ms. Při porovnávání zdrojů použijte time_utc (čas přijetí či odeslání v UTC) a source. Prázdné pole znamená chybějící údaj, nikoliv nulu. Na rozdíl od původního sekundového výpisu se nekopírují stará měření do dalších řádků. Zápis na pozadí se průběžně vyprazdňuje přibližně po sekundě.
+The writer flushes approximately once a second. High-rate oximeter data can produce large files. The diagnostic history limit does not apply to CSV.
 
-| source | Obsah |
-|---|---|
-| VR | vr_sender, setAngle, původní timestamp, sensor_id, pulse_rate, total_pulses a celý UTF-8 datagram ve vr_raw včetně dalších polí. Podporován je JSON objekt i fragment bez vnějších závorek. |
-| VR_INVALID | Interval bez platného JSON, poslední neplatný text a adresa odesílatele. |
-| FTMS Treadmill / Bike / Cross, CSC | Bluetooth adresa v device a dostupná data konkrétního rámce. Rychlost a průměr v km/h, kadence a průměr v rpm, metry, výkon a průměr ve W, sklon v %, tep, kcal, kcal/h, kcal/min, uplynulý a zbývající čas v sekundách, MET, převýšení a síla v N podle typu stroje. |
-| VENU3 / BM1000C | Platná měření heart_bpm. Navíc spo2_pct a pleth u oxymetru. |
-| Simulation | Rychlost simulátoru během simulace, zhruba desetkrát za sekundu. |
-| UDP_OUT | Úspěšně odeslané vrSpeed, původ hodnoty ve sloupci device včetně testovací nuly a ztráty signálu. |
+## BLE diagnostics
 
-Při vysoké frekvenci oxymetru soubor rychle roste. Historie diagnostiky CSV neomezuje. Záznam obsahuje osobní měření, adresy a zprávy ze sítě. Text začínající znakem vzorce se při exportu chrání apostrofem. Soubory ukládejte mimo veřejně sdílené složky.
+Select **Expand diagnostics** to give the GATT list and event log more space. **Show dashboard** restores the main view.
 
-### Agregace VR na 10 Hz
+1. **Scan** records device addresses, RSSI, and advertising sections as type/hex pairs.
+2. Select the device and choose **Connect trainer**. In the GATT list, inspect service UUIDs, characteristic UUIDs, and supported operations.
+3. Use **Read** for readable characteristics and **Toggle subscription** for notifications or indications. **ON** marks an active subscription. The only configuration writes are to subscription descriptors. Devices requiring proprietary startup commands may remain silent.
+4. For an unknown trainer, capture a stationary period, several known speeds, and a stop. Note the display readings and transition times.
+5. Use **Export JSON** before **Clear**. The log shows up to 500 entries and limits how often BerryMed frames appear on screen. Export retains up to 50,000 entries, including raw notifications, timestamps, UUIDs, and hex data. **Clear** removes the export history too.
 
-Příjem UDP zpracuje každý doručený datagram. CSV obsahuje jeden řádek za neprázdný interval 100 ms pro každou kombinaci IP adresy a sensor_id. Zdrojový port se při seskupování ignoruje. Při zastavení se dopíše i poslední kratší interval. Čítače v okně stále ukazují jednotlivé datagramy. Záznam senzorů a vysílání do VR se nemění.
+Diagnostic exports may identify nearby devices. Store them and CSV files in a private location.
 
-- vr_packets a vr_invalid udávají počet přijatých a z toho neplatných zpráv.
-- angle_samples udává počet číselných hodnot setAngle. Sloupce setAngle_mean, setAngle_min a setAngle_max obsahují jejich aritmetický průměr, minimum a maximum. Bez hodnoty úhlu zůstávají statistiky prázdné.
-- time_utc, setAngle, timestamp a vr_raw odpovídají poslední platné zprávě ve skupině. Jednotlivé dřívější zprávy v intervalu se neukládají. Při porovnávání s jinými senzory řaďte podle time_utc.
+## Build and test
 
-## Wi-Fi Hallův senzor ESP8266
+Install the .NET 10 SDK on Windows. The first restore needs NuGet access for Windows SDK and runtime packages. Run the following PowerShell commands from the repository root.
 
-1. Nastavte v senzoru jako cíl IPv4 adresu počítače s FitnessBridge a UDP port 3001. V sekci **UDP input & CSV recording** nastavte stejný port a zaškrtněte **Use ESP8266**. BLE ani spuštěné CSV nejsou potřeba. Příjem používá společný port s VR. Před změnou portu zastavte CSV a vypněte Use ESP8266.
-2. V **VR speed mapping** upravte řádek **Hall**. Výchozí převod 0–100 RPM → 0–1200 VR jednotek dává při 75 RPM hodnotu 900. Výstup se ořízne na celé číslo a nad horní mezí pokračuje lineárně. Pro původní výchozí rozsah TheraTest1 nastavte 50 a 200. Kalibrace a port se ukládají, použití senzoru se zapíná ručně.
-3. **Start UDP** posílá rychlost každých 500 ms na výstupní adresu (výchozí 127.0.0.1, port 3002). Zpráva TheraVRBridge obsahuje deviceID ESP8266RPM a currentRPM. Přednost má simulace, pak připojený BLE trenažér, pak zapnutý Hallův senzor a nakonec samostatný tepový senzor. Při zapnutém Hallově režimu je mapování tepu pozastavené i při výpadku. Po 3 sekundách bez vzorku nebo při neplatné hodnotě se po předchozím vysílání odešle jednou nula. Platné nulové otáčky se vysílají průběžně.
-4. **Start CSV** zapisuje každý přijatý rámec ESP8266RPMHALL samostatně, i při aktivním BLE trenažéru. Přepínač **Log VR** přidává agregované zprávy VR. Pokud port běží jen pro záznam VR, rámce ESP se také uloží, ale neřídí rychlost. **Stop CSV** nevypne samostatně zapnutý Hallův senzor.
-
-Příklad datagramu UTF-8 (lze i bez krajních závorek)
-
-~~~json
-{"sensor_id":"ESP8266RPMHALL","pulse_rate":75,"timestamp":123456789,"total_pulses":456,"has_signal":true,"signal_strength":-60}
+~~~powershell
+dotnet build FitnessBridge.slnx -c Release
+dotnet run --project FitnessBridge.Tests -c Release
+dotnet run --project FitnessBridge -c Release
 ~~~
 
-Podle původní aplikace je pulse_rate přímo nezáporný celočíselný počet otáček za minutu. Výpočet nepoužívá rozdíl počítadel ani předpokládanou délku dráhy. CSV obsahuje cadence_rpm, původní pulse_rate, timestamp, total_pulses, případné has_signal a signal_strength, adresu ve vr_sender a původní text ve vr_raw. Neplatné rámce s rozpoznaným ID jsou ESP8266_INVALID. Čerstvost se určuje podle času příjmu. Předpokládá se jeden senzor na portu, při více vysílačích se stejným ID se použije poslední přijatá zpráva.
+To publish a self-contained Windows x64 executable, run
+
+~~~powershell
+dotnet publish FitnessBridge -r win-x64 -c Release --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
+~~~
+
+The tests run as a console application and throw an exception on failure. They require Windows and UDP loopback access. Synthetic BLE frames and local UDP tests cover decoding, mapping, packet formats, and CSV recording. Verify physical devices, the VR receiver, and calibration in your own setup. The original `example_app` is outside the solution and the source distribution.
+
+### Settings and extensions
+
+On normal exit, FitnessBridge saves the UDP destination and input port, mapping ranges, wheel circumference, and reconnect preference in `%LOCALAPPDATA%\FitnessBridge\settings.json`. Saved values override the defaults. Start UDP transmission, Hall mode, and CSV recording manually each session.
+
+To add a trainer protocol, implement `IFitnessProtocolDecoder` in [Protocols.cs](FitnessBridge/Protocols.cs) and register the service and characteristic UUID pair in `Protocols.Create`. Return a `Telemetry` object with speed in km/h, use `Speed = null` for a frame without speed, and return `null` for malformed frames. Add representative packets and boundary cases to [FitnessBridge.Tests](FitnessBridge.Tests/Program.cs). Unknown UUIDs remain available for diagnostics.
+
+## Author and license
+
+Copyright © Michal Krumnikl ([michal.krumnikl@vsb.cz](mailto:michal.krumnikl@vsb.cz)). Created with the help of GPT 6.3 Astra.
+
+FitnessBridge and its tests are licensed under the GNU General Public License, version 3 or later (`GPL-3.0-or-later`), without warranty. See [LICENSE](LICENSE) for the full text. When distributing the executable, provide the corresponding source in accordance with section 6 of the GPL. See **About** and [third-party notices](FitnessBridge/Licenses/) for bundled component licenses.
